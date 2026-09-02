@@ -1,7 +1,8 @@
 __pycache__
 /*.json
 /*.txt
-!/*.siglascatalogo.txt
+!*.stdout.txt
+!*.stderr.txt
 /*.xz
 /.cred
 /.requestcache*
