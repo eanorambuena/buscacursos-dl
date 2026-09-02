@@ -45,6 +45,7 @@ if len(args) == 0:
     print("    --test               Search for up to 10 courses and then stop.")
     print("  example: python3 main.py 2022-2 2022-1 > stdout.txt 2> stderr.txt")
     print("  if period is 'catalogo' then catalogo UC is scraped")
+    print("  if period is 'siglascatalogo' then only siglas are extracted (faster)")
     sys.exit()
 periods = args
 
@@ -65,6 +66,14 @@ if len(args) == 1 and args[0] == "catalogo":
     # Scrape catalogo UC
     log.info("scraping catalogo UC")
     courses = CollectCatalogo()
+    courses.collect(settings)
+    data = dict(sorted(courses.courses.items()))
+    json.dump(data, sys.stdout)
+elif len(args) == 1 and args[0] == "siglascatalogo":
+    # Extract siglas only from catalogo UC
+    from bc_scraper.actions.collect_siglas import CollectSiglasCatalogo
+    log.info("extracting siglas from catalogo UC")
+    courses = CollectSiglasCatalogo()
     courses.collect(settings)
     data = dict(sorted(courses.courses.items()))
     json.dump(data, sys.stdout)
