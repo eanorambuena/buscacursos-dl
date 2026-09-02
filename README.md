@@ -4,6 +4,18 @@ La información en bruto de [Buscacursos](https://buscacursos.uc.cl/) y [Catálo
 
 Un scraper simple basado en la implementación de [ramos-uc](https://github.com/open-source-uc/ramos-uc).
 
+## Diferencias con el repo original de kovaxis
+
+Este fork parte del repositorio de [kovaxis / negamartin](https://github.com/negamartin/buscacursos-dl) y agrega funcionalidad incremental. Lo que hay de distinto:
+
+- **Nuevo modo `siglascatalogo`**: un tercer modo de scraping (además de `buscacursos` y `catalogo`) que extrae **solo las siglas** de los cursos del catálogo UC, junto con sus datos básicos (`name`, `credits`, `school`, `relevance`). Al omitir el fetch de programas (`program`) y requisitos (`req`, `conn`, `restr`, `equiv`) por curso, es **mucho más rápido** que el modo `catalogo` completo: hace únicamente los POST requests de búsqueda del catálogo en vez de los ~2 requests individuales por curso.
+
+    ```bash
+    python3 main.py siglascatalogo > siglas.txt 2> stderr.txt
+    ```
+
+Esto permite obtener todo el universo de siglas del catálogo UC (vigentes y no vigentes) en minutos, en lugar de horas.
+
 ## Descargar datos precocinados
 
 Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para descargar en [releases](https://github.com/negamartin/buscacursos-dl/releases) como archivos `.json` gigantes.
