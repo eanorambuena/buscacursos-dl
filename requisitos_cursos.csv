@@ -1,0 +1,260 @@
+﻿Sigla,Nombre,Requisitos
+ADP002G,Gestion Publica I,No tiene
+ADP003G,Gestion Publica II,No tiene
+ADP306G,Practica Profesional,ADP203G
+ANT100,Paradigmas Antropologicos,No tiene
+ANT180,Etnografia I,(ANT170)
+ANT190,Etnografia II,(ANT180)
+ANT2533,Analisis de Datos Cualitativos (A+S),ANT133 o SOL133
+ANT309Q,Arqueologia de Chile I,No tiene
+ANT310,Mediacion e Interculturalidad,No tiene
+BIO242C,Bioestadistica,MAT1000 o MAT1600 o MAT1107
+EDU0028,Taller de Practica: Interculturalidad,EDU0025 y EDU0026 y EDU0027(c) y EDU0452 y EDU0462 y VIL604
+EDU0034,Taller de Practica: Juegos y Recursos Didacticos,EDU0030 y EDU0031 y EDU0032 y EDU0033(c) y EDU0452 y EDU0462
+EDU0037,Taller de Practica: Expresion Infantil,ACO256E y EDU0035 y EDU0036(c) y EDU008 y EDU0452 y EDU0462
+EDU0038,Psicologia del Desarrollo y la Religiosidad,No tiene
+EDU0039,Practica Pedagogia en Religion Catolica I,EDU0038
+EDU0040,Practica Pedagogia en Religion Catolica II,EDU0039 y (EDU0315 o EFG1300 o EDU315R)
+EDU0043,Practica Pedagogia en Religion Catolica III,EDU0040 y EDU0041
+EDU0045,Practica Pedagogia en Religion Catolica IV,EDU0043 y EDU0042
+EDU0046,Practica Profesional I Pedagogia En Religion Catolica (Educacion Basica),EDU0044 y EDU0045
+EDU0047,Practica Profesinal II Pedagogia en Religion Catolica (Educacion Media),EDU0046
+EDU011B,Practica 1: Educacion Media en Ciencias Naturales y Biologia,EDU0160(c)
+EDU012B,Practica 2: Educacion Media en Ciencias Naturales y Biologia,EDU011B y EDU0260(c)
+EDU013B,Practica 3: Educacion Media en Ciencias Naturales y Biologia,EDU012B y EDU0261(c)
+EDU014B,Practica Profesional 1: Educacion Media en Ciencias Naturales y Biologia,EDU013B y EDU0282(c)
+EDU015B,Practica Profesional 2: Educacion Media en Ciencias Naturales y Biologia,EDU014B y EDU0282
+EDU0310,Aprendizaje y Desarrollo: Teoria y Practica,No tiene
+EDU0317,Diversidad e Inclusion en Educacion,No tiene
+EDU0330,Didactica de la Lectura,(EDU0318 y LET002B) o (EFG2000 y LET002B)
+EDU0334,Didactica de las Ciencias Sociales,EDU0323 y EDU0315 y EDU0318 y EDU0319
+EDU0338,Practica I: Educacion Basica,EDU0315(c) o EFG1300(c) o EDU315R(c)
+EDU0339,Practica Ii: Educacion Basica,EDU0338 y EDU0318 y EDU0319 y EDU0330
+EDU0340,Practica III: Educacion Basica,EDU0339 y EDU0332 y EDU0334 y EDU0336
+EDU0350,Practica Pedagogica en Educacion Especial I,No tiene
+EDU0351,Practica Pedagogica en Educacion Especial II,EDU0350
+EDU0352,Practica Pedagogica en Educacion Especial III,EDU0351
+EDU0353,Practica Pedagogica en Educacion Especial IV,EDU0352
+EDU0360,Practica Profesional I,EDU0340 y EDU0331 y EDU0333 y EDU0335 y EDU0337
+EDU0366,Practica Profesional II (Mencion Lenguaje y Comunicacion),(EDU0365 y EDU0362(c)) o (EDU0375 y EDU0362(c)) o (EDU0385 y EDU0362(c)) o (EDU0395 y EDU0362(c)) o (EDU0360 y EDU0362(c))
+EDU0376,Practica Profesional II (Mencion Matematica),EDU0375 o EDU0365 o EDU0385 o EDU0395 o EDU0360
+EDU0396,Practica Profesional II (Mencion Ciencias Naturales),EDU0395 o EDU0365 o EDU0375 o EDU0385 o EDU0360
+EDU0411,Practica Profesional en Educacion Especial I,EDU0353
+EDU0412,Practica Profesional en Educacion Especial II,EDU0411
+EDU0443,Practica III: Educacion Parvularia,EDU0442 y EDU0430(c)
+EDU0444,Estrategias de Enseñanza para el Desarrollo Cognitivo y Socioafectivo: Teoria y Practica,EDU0429 o EPA5200 o VIP030 o VIL0107
+EDU0451,Practica Profesional IV: Educacion Temprana,EDU0443 y EDU0449(c)
+EDU0452,Practica Profesional V: Educacion Temprana,EDU0450(c) y EDU0451(c)
+EDU0461,Practica Profesional IV: Educacion Inicial,EDU0443 y EDU0459(c)
+EDU0462,Practica Profesional V: Educacion Inicial,EDU0460(c) y EDU0461
+EDU0500,Practica Pedagogia en Ingles I,EDU0511
+EDU0501,Practica Pedagogia en Ingles II,EDU0500
+EDU0502,Practica Pedagogia en Ingles III,EDU0501 y EDU0506
+EDU0503,Practica Pedagogia en Ingles IV,EDU0502
+EDU0504,Practica Profesional Pedagogia en Ingles Educacion Basica,EDU0503 y EDU0507
+EDU0505,Practica Profesional Pedagogia en Ingles Educacion Media,EDU0503 y EDU0509
+EDU0700,Practica en Educacion Parvularia I,EDU0706(c)
+EDU0701,Practica en Educacion Parvularia II,EDU0700 y EDU0707(c)
+EDU0702,Practica en Educacion Parvularia III,EDU0701 y EDU0713(c)
+EDU0703,Practica en Educacion Parvularia IV,EDU0702 y EDU0714(c)
+EDU0704,Practica Profesional en Educacion Parvularia I,EDU0703 y EDU0722(c)
+EDU0705,Practica Profesional en Educacion Parvularia II,EDU0704 y EDU0724(c)
+EDU550,Practica Pedagogica en Educacion Fisica y Salud I,EFS1000
+EDU551,Practica Pedagogica en Educacion Fisica y Salud II,EDU550
+EDU553,Practica Pedagogica en Educacion Fisica y Salud III,EDU551
+EDU557,Practica Pedagogica en Educacion Fisica y Salud IV,EDU553
+EDU558,Practica Profesional Pedagogia en Educacion Fisica y Salud (Ed. Basica),EDU557
+EDU559,Practica Profesional Pedagogia en Educacion Fisica y Salud (Ed. Media),EDU557
+EES1050,"Educacion de Niñas, Niños y Jovenes con Discapacidad Intelectual",EES1020
+EFS1000,Juego y Vida Activa,No tiene
+EFS1010,Fundamentos de la Motricidad Humana y la Educacion Fisica,No tiene
+EFS1030,Expresion Corporal y Folclore,No tiene
+EFS1060,Nutricion y Alimentacion para la Salud y Actividad Fisica,NUT207
+EFS1510,Natacion/Gimnasia,No tiene
+ENF2112,Cuidados de Enfermeria de la Persona y Familia,ENF1205 y ENF1212 y ENF1112 y (ENF1127 o ENF1126)
+ENF2410,Enfermeria en Salud Familiar y Comunitaria,MED839 y (ENF2112 o ENF2205) y (ENF2208 o ENF2201) y (MED840 o MEB203B)
+ENF2416,Cuidados de Enfermeria en Salud Mental,ENF2305 y ENF2322
+ENF2510,Internado de Enfermeria Hospitalario,ENF2410 y ENF2420 y ENF2416 y ENF2408 y ENF2425 y ENF2428
+ENF2515,Internado de Enfermeria Ambulatorio,ENF2410 y ENF2420 y ENF2416 y ENF2408 y ENF2425 y ENF2428
+ENF2518,Internado de Enfermeria en Urgencias,ENF2410 y ENF2420 y ENF2416 y ENF2408 y ENF2425 y ENF2428
+ENF2530,Internado de Enfermeria Electivo,ENF2410 y ENF2420 y ENF2416 y ENF2408 y ENF2425 y ENF2428
+FON101A,Introduccion a la Fonoaudiologia,No tiene
+FON305A,Intervencion Auditiva,FON301A o FON301
+FON314A,Promocion en Salud,FON208A y FON206A
+FON404A,Intervencion Vocal,FON313A o FON401
+FON407A,Intervencion Fonoaudiologica en Adultos,FON403A o FON403
+FON501A,Internado en Educacion,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON407A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+FON502A,Internado Clinico Adulto,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON407A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+FON503A,Internado Clinico Infanto-Juvenil,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON407A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+FON504A,Internado en Voz,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+FON506A,Internado en Audiologia,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON407A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+FON507A,Internado Electivo,(FON406A o FON406) y (FON404A o FON404) y MEF401A y FON407A y FON402A y FON405A y VRA100C y (VRA2000 o VRA2010) y VRA4000
+GEO111,Geografia de Chile: Espacio y Sociedad,No tiene
+GEO3524,Practica Profesional,No tiene
+KIN101A,Introduccion a la Kinesiologia,No tiene
+KIN202A,Ciclo Vital,MEK102
+KIN203A,Fisiologia Clinica del Ejercicio,(KIN201A o KIN201)
+KIN207,Bases de la Comunicacion y Entrevista Clinica,MEK102
+KIN312,Atencion Primaria en Salud,KIN309 o MEK203A
+KIN411,Rehabilitacion Basada en la Comunidad,KIN312
+KIN501B,Internado en Kinesiologia Musculoesqueletica,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN502B,Internado Kinesiologia Cardiorrespiratoria Adulto,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN503B,Internado en Kinesiologia Musculoesqueletica Aplicada,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN504B,Internado Kinesiologia Cardiorrespiratoria Infantil,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN409A o KIN409) y (KIN407A o KIN407) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN505B,Internado en Neurokinesiologia del Adulto,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN506A,Internado en Neurokinesiologia Infantil,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+KIN507A,Internado Electivo,KIN411 y (KIN404A o KIN404) y (KIN405A o KIN405) y (KIN407A o KIN407) y (KIN409A o KIN409) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+LET1314,English Language IV,(LET1313 o LET0303) o LET1713
+MAT1103,Algebra y Geometria,No tiene
+MED107A,Bases y Fundamentos de la Medicina I,No tiene
+MED108A,Bases y Fundamentos de la Medicina II,MED103A o MED107A
+MED206A,Salud Publica,MED104A o MED104B
+MED207A,Antropologia y Etica,MED105A o MED108A o MED105B
+MED308A,Clinica I,(MED206A y MED207A y MED208A y MED211A y MED213A) o (MED206A y MED207A y MED208A y MED213A y MED214A)
+MED309A,Clinicas II,(MED306B y MED307B y MED308A y MED310A) o (MED306B y MED307B y MED308A y MED310B)
+MED404A,Clinicas III,MED302A o MED309A
+MED409A,Medicina Adulto,MED302A o MED404A
+MED504B,Pediatria y Cirugia Infantil,MED404A y MED405A
+MED505B,Obstetricia y Ginecologia,MED404A y MED405A
+MED508A,Bases de la Practica Profesional,MED407A y MED408A y MED409A
+MED601B,Internado de Cirugia,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED602B,Internado de Medicina Interna,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED603B,Internado de Obstetricia y Ginecologia,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED604B,Internado de Pediatria,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED605A,Internado Medicina Familiar,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED606A,Internado de Urgencias,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED607A,Internado de Otorrinolaringologia,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED608A,Internado de Neuropsiquiatria Clinica,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED609A,Internado de Oftalmologia,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED610A,Internado Electivo,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED611A,Internado de Dermatologia,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED612A,Internado de Profundizacion,MED406A y MED407A y MED408A y MED409A y MED504B y MED505B y MED508A y MED509A
+MED839,Farmacologia Clinica,BIO126E y BIO146E y MED840(c)
+MEN302B,Microbiologia e Higiene de los Alimentos,(NUT106A o NUT202) y (NUT105A o NUT102)
+NUT101A,Introduccion a la Nutricion,No tiene
+NUT306A,Educacion Alimentaria,(NUT209A o MEN303A) y NUT212A
+NUT308A,Integrado de Nutricion Clinica General,(MEN302B o MEN302A) y (NUT204A o NUT204) y NUT207A
+NUT310A,Integrado de Nutricion Clinica Adulto,(NUT306A o NUT402) y NUT308A
+NUT404A,Nutricion Comunitaria,(NUT306A o NUT402) y (NUT307A o NUT403) y (MEN402B o MEN402A) y NUT310A y NUT409A
+NUT409A,Integrado de Nutricion Clinica Pediatrica,NUT208A y (NUT306A o NUT402) y NUT308A
+NUT412A,Pasantias Profesionales en Nutricion,(NUT309A o MEN305B) y NUT310A y (NUT405A o NUT405) y NUT409A
+NUT501A,Internado Clinico Adulto,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+NUT502A,Internado Clinico Pediatrico,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+NUT505A,Internado Alimentacion Colectiva,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+NUT507A,Internado Nutricion Deportiva,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+NUT508A,Internado Nutricion Comunitaria,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+NUT509A,Internado Electivo,(NUT404A o NUT404) y NUT412A y (NUT413A o NUT406) y VRA100C y (VRA2000 o VRA2010) y VRA4000
+OCU102A,Terapia Ocupacional: Profesion y Disciplina,No tiene
+OCU401A,Habilidades y Tecnicas Terapeuticas II,OCU301A
+OCU603A,Intervencion y Rehabilitacion Sociolaboral,OCU501A
+OCU703A,Evaluacion e Intervencion Psicosocial y Comunitaria,OCU603A
+OCU802A,Evaluacion e Intervencion en Salud Mental Adulto y Persona Mayor,MET401A y MET601A
+OCU901A,Internado Salud Fisica,OCU801A y OCU802A y OCU803A y MET801A y (OCU804A o OCU804B o OCU804C o OCU804D)
+OCU902A,Internado Salud Mental,OCU801A y OCU802A y OCU803A y MET801A y (OCU804A o OCU804B o OCU804C o OCU804D)
+OCU903A,Internado Infanto Juvenil,OCU801A y OCU802A y OCU803A y MET801A y (OCU804A o OCU804B o OCU804C o OCU804D)
+OCU904A,Internado Socio-Comunitario,OCU801A y OCU802A y OCU803A y MET801A y (OCU804A o OCU804B o OCU804C o OCU804D)
+OCU905A,Internado Electivo,OCU801A y OCU802A y OCU803A y MET801A y (OCU804A o OCU804B o OCU804C o OCU804D)
+ODO104,Bioestadistica,No tiene
+ODO211,Introduccion a la Clinica Odontologica,ODO103 y MED104O
+ODO309,Odontologia Clinica I,ODO211 y ODO210 y ODO212 y ODO209 y ODO208
+ODO313,Patologia Bucomaxilofacial I,ODO209
+ODO315,Odontologia Clinica II,ODO309 y ODO314 y ODO310 y ODO313
+ODO418,Clinica Integral Del Niño I,ODO315 y ODO317 y ODO318 y ODO319
+ODO419,Clinica Integral Del Adulto I,ODO315 y ODO316 y ODO317 y ODO318 y ODO319
+ODO420,Cirugia Bucal I,ODO312 y ODO313 y ODO315 y ODO318
+ODO423,Clinica Integral Del Niño II,ODO418 y ODO420 y ODO421
+ODO424,Clinica Integral Del Adulto II,ODO419 y ODO420 y ODO421
+ODO425,Cirugia Bucal II,ODO421 y ODO420
+ODO518,Clinica Integral Del Niño III,ODO423
+ODO519,Clinica Integral del Adulto III,ODO424 y ODO422
+ODO520,Cirugia Bucal III,ODO425 y ODO422
+ODO523,Clinica Integral del Adulto IV,ODO519
+ODO524,Cirugia Bucal IV,ODO520
+ODO525,Clinica Integral del Niño IV,ODO518
+ODO619,Internado,ODO525 y ODO526 y ODO527 y ODO523 y ODO524
+ODO621,Clinica de Practica Avanzada,ODO527 y ODO620 y ODO525 y ODO526
+PSI1100,Taller de Integracion I,No tiene
+PSI1104,Psicologia del Desarrollo I,No tiene
+PSI1200,Taller de Integracion II,No tiene
+PSI1201,Psicologia del Desarrollo II,PSB407A o PSI1104
+PSI2404,Taller de Integracion IV,No tiene
+PSI2406,Iniciacion Profesional a la Psicologia Clinica,PSI2401 o PSL410 o PSL417
+PSI2407,Iniciacion Profesional a la Psicologia Educacional,(PSB407A y PSI2304) o (PSB407A y PSL402A) o (PSB407A y PSL403) o (PSI1104 y PSI2304) o (PSI1104 y PSL402A) o (PSI1104 y PSL403)
+PSI2408,Iniciacion Profesional a la Psicologia Laboral-Organizacional,PSI2403 o PSL418
+PSI2409,Iniciacion Profesional a la Psicologia de la Salud,PSI2401 o PSL410 o PSL417
+PSI2410,Iniciacion Profesional a la Psicologia Comunitaria,PSI2403 o PSL418
+PSI2509,Practica en Psicologia de la Salud,PSI3560 y PSI3561 y PSI3566 y PSI3567
+PSI2518,Practica en Psicologia Laboral,PSI3520 y PSI3521 y PSI3523 y PSI3524 y PSI3525
+PSI2530,Practica en Psicologia Comunitaria,PSI3584 y PSI3587 y PSI3588 y PSI3589
+PSI2537,Practica en Psicologia Educacional,PSI3500 y PSI3502 y PSI3503 y PSI3506
+PSI2546,Practica en Psicologia Clinica,PSI3540 y PSI3541 y PSI3542 y PSI3544
+PSI3523,Gestion de Personas,PSI2408
+PSI3544,Estrategias de Intervencion en Psicologia Clinica,PSI2406
+PSI3568,Promocion y Prevencion de Salud en el Trabajo,PSI2409 o PSI2408 o PSI2406
+PSI3586,Evaluacion de Programas y Proyectos Sociales,PSI2410 o PSL411
+PSI3588,Diagnostico de Recursos y Necesidades,PSI2410 o PSL411
+PSI3589,Estrategias de Intervencion en Comunidades,PSI2410 o PSL411
+PSI3648,Metodos de Investigacion en Psicologia Clinica y Psicoterapia,PSI3540
+QIM120,Quimica en la Naturaleza y la Sociedad,No tiene
+SOL126S,Metodologia de la Investigacion Social,No tiene
+SOL190,Evaluacion de Proyectos Sociales,(COM114 o PSI1203 o SOL104 o SOL126 o SOL126S o SOL126C o SOL505 o LIS730 o CLG0020)
+SOL208,Metodos de Investigacion a Traves de Encuestas,(SOL114 y SOL126S) o (SOL505 y SOL512) o (CLG0020 y SOL512)
+TPR530,Espiritualidad y Espiritualidades,No tiene
+TSL173,Desafios del Trabajo Social (A+S),No tiene
+TSL173N,Desafios del Trabajo Social,No tiene
+TSL271,Estrategias de Produccion y Analisis de Datos Cualitativos (A+S),TSL176 o TSL210 o CLG0020
+TSL271N,Estrategias de Produccion y Analisis de Datos Cualitativos,TSL176 o TSL210
+TSL273,Construccion de la Intervencion Social (A+S),TSL270
+TSL273N,Construccion de la Intervencion Social,TSL270
+TSL331,Diseño y Evaluacion de Intervenciones Sociales (A+S),TSL271 y TSL273 y TSL274
+TSL331N,Diseño y Evaluacion de Intervenciones Sociales,(TSL271N y TSL273N y TSL274) o (TSL271 y TSL273 y TSL274)
+TSL334,Taller de Intervencion,(TSL330 y TSL331N) o (TSL330 y TSL331) o (TSL331 y TSM3020)
+TSL493,Diseño de Proyectos Sociales (A+S),TSL334
+TSL493N,Diseño de Proyectos Sociales,TSL334
+TSL497,Evaluacion de Proyectos Sociales (A+S),TSL493 o TSL370 o TSL493N
+TSL497N,Evaluacion de Proyectos Sociales,TSL493N o TSL493 o TSL370
+TSL533,Practica Profesional,(TSM5210 y TSM5220 y TSM5230) o (TSM5240 y TSM5250 y TSM5260) o (TSM5270 y TSM5280 y TSM5290) o (TSM5300 y TSM5310 y TSM5320)
+TSM5210,Evaluaciones Clinicas Biopsicosociales del Trabajo Social,TSL493 o TSL493N o TSL370 o TSL410
+TSM5230,Intervenciones Clinicas Interdisciplinarias,TSL493 o TSL370 o TSL410 o TSL493N
+VET0010,Introduccion a la Medicina Veterinaria,No tiene
+VET0510,Procedimientos de Manejo Animal,VET0500 y VET0120 y (ETI0020 o VET0020)
+VET1810,Patologia Clinica,VET1130 y VET1160 y VET1140
+VET2800,Cirugia y Anestesia,VET1830 y VET1810
+VET2810,Cirugia y Anestesia Avanzada,VET2800
+VET281A,Internado de Cirugia y Anestesia en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET281Q,Internado de Cirugia y Anestesia en Equinos,VET2810 y VET2820 y VET2830 y VET2000
+VET283A,Internado de Medicina Interna en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET283Q,Internado de Medicina General e Interna Equina,VET2810 y VET2820 y VET2830 y VET2000
+VET284A,Internado de Emergencias y Cuidados Intesivos en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET285A,Internado de Imagenologia en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET286A,Internado de Reproduccion en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET286Q,Internado de Reproduccion y Neonatologia Equina,VET2810 y VET2820 y VET2830 y VET2000
+VET287A,Internado de Anatomia Patologica en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET287Q,Internado de Anatomia Patologica en Equinos,VET2810 y VET2820 y VET2830 y VET2000
+VET288A,Internado Electivo en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET288Q,Internado Electivo en Equinos,VET2810 y VET2820 y VET2830 y VET2000
+VET289A,Internado de Patologia Clinica en Pequeños Animales,VET2810 y VET2820 y VET2830 y VET2000
+VET289Q,Internado de Patologia Clinica en Equinos,VET2810 y VET2820 y VET2830 y VET2000
+VIL0100,Practica en Educacion Parvularia I,No tiene
+VIL0101,Practica en Educacion Parvularia II,(VIL0100 o VIP001) y (VIL0115(c) o VIP022(c))
+VIL0102,Practica en Educacion Parvularia III: Creacion de Ambientes para el Aprendizaje,(VIL0101 o VIP033) y (VIL0108(c) o VIP062(c)) y VIL0109(c)
+VIL0103,"Practica en Educacion Parvularia IV: Enfoques Globalizadores, Juegos y Metodologias Activas",(VIL0102 o VIP044 o VIP041) y VIL0123(c)
+VIL0104,"Practica Profesional I: Familia, Comunidades, Interculturalidad y Desarrollo Sustentable",VIL0103 y VIL0130(c)
+VIL0105,Practica Profesional II: Identidad Profesional y Liderazgo,VIL0104 y VIL0129(c)
+VIL100D,Didactica de las Ciencias Sociales I,(VIL104 y VIL203) o (VIL500T y VIL203) o (VIP003 y VIL203) o (EDU0427 y VIL203)
+VIL100P,Practica I: Educacion Basica,No tiene
+VIL101D,Didactica de la Geografia,(VIL3005 y VIL302) o (VIL3005 y VIL5001) o (VIL301 y VIL302) o (VIL301 y VIL5001)
+VIL101P,Practica Ii: Educacion Basica,(VIL106 y VIL100P) o (VIL3010 y VIL100P)
+VIL102P,Practica III: Educacion Basica,VIL301 y VIL100D y VIL101D y VIL101P y VIL110D y VIL131D y VIL111D y VIL121D y VIL303
+VIL201,Biologia General,No tiene
+VIL205,"Familia, Escuela y Comunidad",No tiene
+VIL500P,Practica Profesional I: Mencion Lenguaje y Comunicacion,VIL102P o VIL8010
+VIL501P,Practica Profesional Ii: Mencion Lenguaje y Comunicacion,(VIL500 y VIL501 y VIL502 y VIL500P) o (VIL500 y VIL501 y VIL502 y VIL502P) o (VIL500 y VIL501 y VIL502 y VIL504P) o (VIL500 y VIL501 y VIL502 y VIL506P)
+VIL502P,Practica Profesional I: Mencion Matematica,VIL102P o VIL8010
+VIL503P,Practica Profesional Ii: Mencion Matematica,(VIL500 y VIL510 y VIL511 y VIL502P) o (VIL500 y VIL510 y VIL511 y VIL500P) o (VIL500 y VIL510 y VIL511 y VIL504P) o (VIL500 y VIL510 y VIL511 y VIL506P)
+VIL504P,Practica Profesional I: Mencion Ciencias Naturales,(VIL102P y VIL121D) o (VIL8010 y VIL121D)
+VIL505P,Practica Profesional Ii: Mencion Ciencias Naturales,(VIL500 y VIL520 y VIL521 y VIL504P) o (VIL500 y VIL520 y VIL521 y VIL500P) o (VIL500 y VIL520 y VIL521 y VIL502P) o (VIL500 y VIL520 y VIL521 y VIL506P)
+VIL506P,Practica Profesional I: Mencion Ciencias Sociales,VIL100D y VIL101D y VIL102P
+VIL507P,Practica Profesional Ii: Mencion Ciencias Sociales,(VIL500 y VIL530 y VIL531 y VIL506P) o (VIL500 y VIL530 y VIL531 y VIL500P) o (VIL500 y VIL530 y VIL531 y VIL502P) o (VIL500 y VIL530 y VIL531 y VIL504P)
+VIP081,Taller de Practicas (Minor),(VIP044 o VIL0102)
+VIP083,Taller de Practica Minor: Interculturalidad,VIP080(c) y VIP082(c)
