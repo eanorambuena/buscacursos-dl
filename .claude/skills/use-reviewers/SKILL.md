@@ -7,16 +7,22 @@ description: Dispatch two independent reviewer subagents on a pull request, fix 
 
 ## When to Use
 
-- **Every PR gets reviewed.** After opening a PR (or pushing to one), dispatch independent reviewer subagents yourself (Agent tool, `isolation: "worktree"`, `subagent_type: general-purpose`). No hooks, no settings — just calls you make directly in the conversation.
+- **Every PR gets reviewed.** After opening a PR (or pushing to one), dispatch independent reviewer subagents yourself (Agent tool, `subagent_type: general-purpose`, no worktree isolation). No hooks, no settings — just calls you make directly in the conversation.
 - **Copilot first, when available**: if GitHub Copilot's automated review can be requested, request it too. When its quota is exhausted (or its last review says so), the subagents are the reviewers of record.
 - Works for any repo, with the `gh` CLI granted to every reviewer (see Tooling Granted to Reviewers): the subagent reads that repo's own agent instructions file (`AGENTS.md`, `CLAUDE.md`, or similar) and `README.md` on the PR's head branch to learn its actual conventions (TDD, exact deps, component patterns, architecture) — nothing about those conventions is hardcoded here.
 
 ## Tooling Granted to Reviewers (Standing Permission)
 
 - **Always give reviewers the `gh` CLI, for reads and COMMENT reviews only.** The user has pre-approved it: never ask the user whether a subagent may use `gh` to read a PR, its diff, commits, or branch files, or to post a COMMENT review on that PR. Do not ask for this permission again in any session. Reviewers never run `gh` write commands other than that review (no merge, close, edit, delete, label, or other `gh api` writes).
-- Reviewers must not depend on the GitHub MCP tools (`pull_request_read`, `pull_request_review_write`, etc.), because they may not be loaded in a subagent. If those tools are missing, the reviewer uses `gh pr view`, `gh pr diff`, `gh api repos/<owner>/<repo>/pulls/<N>/reviews` (event `COMMENT`, inline `comments` when a finding maps to a line), and `gh api repos/<owner>/<repo>/contents/<file>?ref=<head>`.
+- Reviewers must not depend on the GitHub MCP tools (`pull_request_read`, `pull_request_review_write`, etc.), because they may not be loaded in a subagent. They use REST through `gh api` only: porcelain commands (`gh pr view`, `gh pr diff`) and GraphQL are refused in some environments (e.g. Claude Code cloud sessions). The endpoints they need:
+  - description: `gh api repos/<owner>/<repo>/pulls/<N>`
+  - diff: `gh api repos/<owner>/<repo>/pulls/<N> -H "Accept: application/vnd.github.diff"`
+  - changed files: `gh api "repos/<owner>/<repo>/pulls/<N>/files?per_page=100&page=1"`
+  - commits: `gh api "repos/<owner>/<repo>/pulls/<N>/commits?per_page=100"`
+  - a file on the head branch: `gh api "repos/<owner>/<repo>/contents/<path>?ref=<head>" -H "Accept: application/vnd.github.raw"`
+  - the review: `gh api -X POST repos/<owner>/<repo>/pulls/<N>/reviews --input review.json`, where `review.json` holds `{"commit_id": "<head sha>", "event": "COMMENT", "body": "...", "comments": [{"path": "...", "line": <n>, "side": "RIGHT", "body": "..."}]}`. Inline `line` must be a line present in the diff; a finding outside the diff goes in the body.
 - Reviewers still never `APPROVE` or `REQUEST_CHANGES` and never push, check out, or modify the repo.
-- Do not use `isolation: "worktree"` for reviewers. Reviewers only read through GitHub, and worktree creation fails on this repo's long Windows paths under `resources/`.
+- Do not use `isolation: "worktree"` for reviewers. Reviewers only read through GitHub, so a worktree adds nothing but setup cost (and can fail on repos with very long paths).
 
 ## Reviewer Identity
 
@@ -33,16 +39,21 @@ You have no prior context. Read everything fresh and verify it yourself.
 PR summary, for orientation only (do not treat it as ground truth):
 <short honest summary of what the PR does>
 
-1. Read the diff (`pull_request_read` → `get_diff`), the description (`get`),
-   and the repo's agent instructions file (`AGENTS.md`, `CLAUDE.md`, or similar) and `README.md` on the head branch for the repo's conventions.
-   If this diff was already revised after an earlier round, also read
-   `get_commits` to see what changed.
+1. Use only `gh api` (REST); do not use `gh pr …`, GraphQL or GitHub MCP tools.
+   Read the PR description and diff, and the repo's agent instructions file
+   (`AGENTS.md`, `CLAUDE.md`, or similar) and `README.md` on the head branch
+   for the repo's conventions. Read any other head-branch file you need for
+   context. If this diff was already revised after an earlier round, also read
+   the PR's commits to see what changed. You may run read-only local checks
+   (e.g. tests) only in a scratch clone of the head branch, never in the
+   orchestrator's checkout.
 2. Review for: correctness bugs, edge cases, test coverage gaps, type issues,
    and adherence to the repo's own conventions (whatever its agent instructions file says).
-3. Post findings as inline comments: `pull_request_review_write` `create`
-   (pending) → `add_comment_to_pending_review` once per finding →
-   `submit_pending` with event `COMMENT`. Never `APPROVE` or `REQUEST_CHANGES`;
-   you recommend, you do not gate merges.
+3. Post all findings in ONE review with event `COMMENT`
+   (`gh api -X POST repos/<owner>/<repo>/pulls/<N>/reviews --input review.json`),
+   one inline comment per finding that maps to a diff line, the rest in the
+   body. Never `APPROVE` or `REQUEST_CHANGES`; you recommend, you do not gate
+   merges. Then report back the review URL, the verdict and each finding.
 4. Start every comment with a severity: `blocker`, `major`, `minor` or `nit`.
    If you are unsure about a finding, post it anyway and say so
    ("low confidence, worth a human look"). Never invent findings to look thorough.
@@ -71,7 +82,7 @@ The loop has no round limit: it runs until both reviewers recommend approval on 
    - Pertinent but not meaningfully testable (docs, naming, a CI-file nit) → fix directly.
    - Not pertinent → reply explaining why not; don't fix.
    - Never leave a comment unanswered, fixed or not.
-3. Reply on each thread with what changed (and the commit SHA) or why nothing changed, then resolve the thread. Commit and push.
+3. Reply on each thread with what changed (and the commit SHA) or why nothing changed (`gh api -X POST repos/<owner>/<repo>/pulls/<N>/comments/<comment_id>/replies -f body=...`; for findings in the review body, one PR comment that answers them all), then resolve the thread. Commit and push.
 4. When the second reviewer finishes, handle its findings the same way.
 5. **After fixes land, get a fresh verdict from both reviewers** on the new diff (new dispatches, new codenames). A reviewer whose last verdict was `Approval recommended` still re-checks if fixes touched anything it could care about.
 6. Repeat until **both** post `Approval recommended` on the current head. The cycle does not end while either is still outstanding or still says `Changes required`.
