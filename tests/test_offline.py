@@ -7,11 +7,9 @@ import unittest
 from unittest import mock
 
 from bc_scraper import mcp_server
-from bc_scraper.actions import collect
 from bc_scraper.actions.collect import CollectCourses, build_course, build_section
 from bc_scraper.actions.schedule import process_schedule
 from bc_scraper.scraper import request, search, search_catalogo
-from bc_scraper.scraper.request import BotChallengeError
 from mcp.server.mcpserver.exceptions import ToolError
 
 RAW_SECTION = {
@@ -56,13 +54,33 @@ class PeriodsTest(unittest.TestCase):
             ])
 
 
+CHALLENGE = "<title>Verificación de Seguridad</title>"
+
+
 class BotChallengeTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(request.cache, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_challenge_is_raised_without_retry_or_cache(self):
-        fetch = mock.Mock(return_value="<title>Verificación de Seguridad</title>")
+        fetch = mock.Mock(return_value=CHALLENGE)
         with self.assertRaises(request.BotChallengeError):
-            request.get_text_raw({}, "https://x", "k-challenge", fetch)
+            request.get_text_raw({"raise-on-challenge": True}, "https://x", "k-challenge", fetch)
         fetch.assert_called_once()
         self.assertNotIn("k-challenge", request.cache)
+
+    def test_cli_gets_challenge_page_as_before_but_uncached(self):
+        fetch = mock.Mock(return_value=CHALLENGE)
+        self.assertEqual(request.get_text_raw({}, "https://x", "k-cli", fetch), CHALLENGE)
+        fetch.assert_called_once()
+        self.assertNotIn("k-cli", request.cache)
+
+    def test_client_error_pages_are_returned_but_not_cached(self):
+        fetch = mock.Mock(side_effect=request.ClientErrorPage(429, "lento"))
+        self.assertEqual(request.get_text_raw({}, "https://x", "k-4xx", fetch), "lento")
+        fetch.assert_called_once()
+        self.assertNotIn("k-4xx", request.cache)
 
     def test_retries_are_configurable(self):
         fetch = mock.Mock(side_effect=OSError("red caída"))
@@ -71,7 +89,7 @@ class BotChallengeTest(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
 
     def test_cached_challenge_pages_are_refetched(self):
-        request.cache["k-old"] = "<title>Verificación de Seguridad</title>"
+        request.cache["k-old"] = CHALLENGE
         fetch = mock.Mock(return_value="datos")
         self.assertEqual(request.get_text_raw({}, "https://x", "k-old", fetch), "datos")
 
@@ -99,14 +117,12 @@ class CliChallengeTest(unittest.TestCase):
 
     def test_quota_challenge_keeps_section_without_quota(self):
         collector = CollectCourses()
-        with mock.patch.object(collect, "banner_quota", side_effect=BotChallengeError("x")), \
-                mock.patch("builtins.print"):
+        page = mock.Mock(status_code=403, text=CHALLENGE)
+        with mock.patch.object(request.requests, "get", return_value=page), \
+                mock.patch.dict(request.cache, clear=True), mock.patch("builtins.print"), \
+                mock.patch("bc_scraper.scraper.banner.sleep"):
             collector.process_courses({"fetch-quota": True}, [RAW_SECTION], "2026-1")
         self.assertEqual(collector.courses["IIC1103"]["sections"]["1"]["quota"], {})
-
-    def test_search_challenge_counts_as_no_results(self):
-        with mock.patch.object(collect, "bc_search", side_effect=BotChallengeError("x")):
-            self.assertEqual(collect.search_or_empty({}, "IIC", "2026-1"), [])
 
 
 class McpServerTest(unittest.TestCase):
@@ -161,6 +177,42 @@ class McpServerTest(unittest.TestCase):
 
     def test_catalog_requests_carry_no_buscacursos_cookies(self):
         self.assertNotIn("cookies", mcp_server._CATALOG)
+
+    def test_mcp_raises_on_challenge(self):
+        self.assertTrue(mcp_server._CATALOG["raise-on-challenge"])
+        self.assertTrue(mcp_server._LIVE["raise-on-challenge"])
+
+    def test_program_is_plain_text(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
+            self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")
+
+    def test_unknown_sigla_requirements_is_an_error(self):
+        with mock.patch.object(mcp_server, "get_requirements", return_value=("No tiene",) * 4), \
+                mock.patch.object(mcp_server, "catalogo_search", return_value=[]), \
+                self.assertRaises(ToolError):
+            mcp_server.obtener_requisitos("ZZZ9999")
+
+    def test_no_sections_in_current_period_fetches_periods_once(self):
+        periods = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods) as bc_periods, \
+                mock.patch.object(mcp_server, "bc_search", return_value=[]):
+            result = mcp_server.buscar_secciones(sigla="IIC2233")
+        self.assertEqual(bc_periods.call_count, 1)
+        self.assertIn("aviso", result)
+
+    def test_no_sections_in_retired_period_lists_valid_ones(self):
+        periods = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
+                mock.patch.object(mcp_server, "bc_search", return_value=[]), \
+                self.assertRaisesRegex(ToolError, "2026-3"):
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+
+    def test_current_period_falls_back_to_first(self):
+        periods = [{"periodo": "2026-2", "nombre": "x", "actual": False}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods):
+            self.assertEqual(mcp_server._current_period(), "2026-2")
+        with mock.patch.object(mcp_server, "bc_periods", return_value=[]), self.assertRaises(ToolError):
+            mcp_server._current_period()
 
 
 if __name__ == "__main__":

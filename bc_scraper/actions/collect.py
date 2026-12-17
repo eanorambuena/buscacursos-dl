@@ -2,7 +2,6 @@ from ..scraper.search import bc_search
 from ..scraper.programs import get_program
 from ..scraper.requirements import get_requirements
 from ..scraper.banner import banner_quota
-from ..scraper.request import BotChallengeError
 from .schedule import process_schedule
 from .errors import handle
 import logging
@@ -10,16 +9,6 @@ from typing import Dict, List, Union
 import json
 
 log = logging.getLogger("scraper")
-
-
-def search_or_empty(cfg, query: str, period: str) -> list:
-    """`bc_search` que trata la verificación anti-bots como "sin resultados", como antes,
-    para que un bloqueo puntual no aborte un scrape de horas."""
-    try:
-        return bc_search(cfg, query, period)
-    except BotChallengeError as err:
-        log.error("Búsqueda %s bloqueada por la verificación anti-bots: %s", query, err)
-        return []
 
 
 def build_course(c: dict, program: str = "", requirements=("", "", "", "")) -> dict:
@@ -106,11 +95,7 @@ class CollectCourses:
                 # Get course quota
                 quota = {}
                 if cfg.get("fetch-quota"):
-                    try:
-                        quota = banner_quota(cfg, c["nrc"], period)
-                    except BotChallengeError:
-                        # Igual que antes de detectar el bloqueo: la sección se guarda sin desglose.
-                        log.warning("Vacantes de %s bloqueadas por la verificación anti-bots", c["nrc"])
+                    quota = banner_quota(cfg, c["nrc"], period)
 
                 # Save Section
                 self.courses[c["initials"]]["sections"][str(c["section"])] = build_section(
@@ -139,7 +124,7 @@ class CollectCourses:
         for l1 in LETTERS:
             comb = l1
             log.info("Searching %s", comb)
-            courses = search_or_empty(cfg, comb, period)
+            courses = bc_search(cfg, comb, period)
             if testmode and len(courses) > 10:
                 courses = courses[:10]
                 pass
@@ -152,7 +137,7 @@ class CollectCourses:
             for l2 in LETTERS:
                 comb = l1 + l2
                 log.info("Searching %s", comb)
-                courses = search_or_empty(cfg, comb, period)
+                courses = bc_search(cfg, comb, period)
                 self.process_courses(cfg, courses, period)
                 if len(courses) < 50:
                     continue
@@ -160,7 +145,7 @@ class CollectCourses:
                 for l3 in LETTERS:
                     comb = l1 + l2 + l3
                     log.info("Searching %s", comb)
-                    courses = search_or_empty(cfg, comb, period)
+                    courses = bc_search(cfg, comb, period)
                     self.process_courses(cfg, courses, period)
                     if len(courses) < 50:
                         continue
@@ -168,7 +153,7 @@ class CollectCourses:
                     for n1 in NUMBERS:
                         comb = l1 + l2 + l3 + n1
                         log.info("Searching %s", comb)
-                        courses = search_or_empty(cfg, comb, period)
+                        courses = bc_search(cfg, comb, period)
                         self.process_courses(cfg, courses, period)
                         if len(courses) < 50:
                             continue
@@ -176,7 +161,7 @@ class CollectCourses:
                         for n2 in NUMBERS:
                             comb = l1 + l2 + l3 + n1 + n2
                             log.info("Searching %s", comb)
-                            courses = search_or_empty(cfg, comb, period)
+                            courses = bc_search(cfg, comb, period)
                             self.process_courses(cfg, courses, period)
 
         log.info("New courses: %s", self.new_courses)

@@ -16,9 +16,9 @@ Problemas encontrados al probar en vivo (diciembre 2026):
 
 | Problema | Efecto | Estado |
 |---|---|---|
-| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta con `BotChallengeError`: falla al primer intento, no se cachea y se ignora si ya estaba en una caché antigua. La CLI conserva su comportamiento: guarda la sección con `quota: {}` y trata una búsqueda bloqueada como "sin resultados" |
+| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta en `get_text_raw`: nunca se cachea y se ignora si ya estaba en una caché antigua. El servidor MCP (`raise-on-challenge`) responde con `BotChallengeError` al primer intento; la CLI recibe la página como antes y sus parsers la leen como "sin datos" (p. ej. `quota: {}`), así que su salida no cambia en ningún modo |
 | `requests` sin `timeout` | Un socket colgado bloqueaba el scraper para siempre | `timeout=30` (configurable con `cfg["timeout"]`) |
-| Errores 5xx y respuestas cortas ("too many requests") quedaban en la caché | El reintento de 5 s leía la misma respuesta mala desde la caché | Los 5xx se reintentan sin cachearse; el reintento por respuesta corta ignora la caché (`refresh`) |
+| Errores 5xx y respuestas cortas ("too many requests") quedaban en la caché | El reintento de 5 s leía la misma respuesta mala desde la caché | Los 5xx se reintentan sin cachearse; los 4xx se entregan como antes pero no se cachean; el reintento por respuesta corta ignora la caché (`refresh`) |
 | `log.log("retrying...")` sin nivel | `TypeError` dentro del manejador de errores | `log.info` |
 | Periodos antiguos (p. ej. `2024-1`) devuelven 0 resultados sin error | Parece que el ramo no existe | `bc_periods()` lee los periodos vigentes del selector de Buscacursos y el MCP los informa |
 | Sigla inexistente en Catálogo devuelve "No tiene" ×4 | Parece un ramo sin requisitos | El MCP confirma contra el catálogo antes de responder |
@@ -75,7 +75,7 @@ Basado en [Writing effective tools for agents](https://www.anthropic.com/enginee
 | Contexto del dominio una sola vez | Las `instructions` del servidor explican siglas, periodos (3 = TAV) y el formato de horario `l3` |
 | Anotaciones | Todas con `readOnlyHint: true` y `openWorldHint: true`, así el cliente sabe que son seguras |
 | Salida estructurada | Los tipos de retorno generan `outputSchema`; el cliente recibe JSON validado además del texto |
-| Latencia | Las herramientas usan 2 intentos con timeout de 15 s por request (la CLI sigue con 10 intentos y 30 s). Un request que falla del todo tarda ~32 s; una herramienta encadena hasta 3 requests, así que el peor caso está cerca de 1,5 minutos, por debajo de los tiempos de espera habituales de los clientes |
+| Latencia | Las herramientas usan 2 intentos con timeout de 15 s (la CLI sigue con 10 intentos y 30 s). Lo normal es responder en pocos segundos. Si la UC no responde, una herramienta puede tardar minutos: `buscar_secciones` encadena hasta 4 requests más una pausa de 5 s, y el timeout de `requests` limita cada conexión y cada lectura, no la respuesta completa. Algunos clientes cortan antes (el SDK de TypeScript usa 60 s por defecto); en ese caso el error es del cliente y basta reintentar |
 | Privacidad | `BC_COOKIES` solo se envía a Buscacursos (no a Catálogo UC) y nunca se registra en los logs |
 
 ## 5. Verificación realizada

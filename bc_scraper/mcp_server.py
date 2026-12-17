@@ -37,8 +37,8 @@ log = logging.getLogger("scraper")
 T = TypeVar("T")
 
 # Pocos reintentos y timeout corto: un cliente MCP espera segundos, no los minutos
-# de un scrape masivo (peor caso por request: 2 intentos x 15 s).
-_FAST = {"tries": 2, "timeout": 15}
+# de un scrape masivo. Ante la verificación anti-bots, error explicativo en vez de datos vacíos.
+_FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True}
 # Catálogo UC (catálogo, requisitos, programas): casi no cambia, caché en memoria.
 # Sin cookies: son de Buscacursos y Catálogo no las necesita.
 _CATALOG = dict(_FAST)
@@ -50,6 +50,7 @@ _SIGLA = re.compile(r"[A-Z0-9]{1,10}")
 _NRC = re.compile(r"\d{1,6}")
 _PERIODO = re.compile(r"\d{4}-[1-3]")
 _PROGRAM_MISSING = "Programa de curso no disponible"
+_HTML_TAG = re.compile(r"<[^>]+>")
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
@@ -145,6 +146,7 @@ def buscar_secciones(
     else:
         query = _code(sigla, "sigla", _SIGLA, "IIC2233 o el prefijo IIC22")
     limite = _limit(limite)
+    explicit_period = bool(periodo and periodo.strip())
     periodo = _period(periodo)
     found = _scrape(bc_search, _LIVE, query, periodo, by_nrc)
 
@@ -167,7 +169,8 @@ def buscar_secciones(
         "cursos": courses,
     }
     if not found:
-        valid = [p["periodo"] for p in _scrape(bc_periods, _LIVE)]
+        # Si el periodo se tomó de Buscacursos ya es válido; si lo dio el modelo, puede ser antiguo.
+        valid = [p["periodo"] for p in _scrape(bc_periods, _LIVE)] if explicit_period else [periodo]
         if periodo not in valid:
             raise ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
         result["aviso"] = (f"Sin secciones para '{query}' en {periodo}. El ramo puede no dictarse ese "
@@ -212,7 +215,7 @@ def obtener_programa(sigla: str) -> str:
     """Programa oficial del ramo (descripción, resultados de aprendizaje, contenidos,
     evaluación y bibliografía) en texto plano, según Catálogo UC."""
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
-    program = _scrape(get_program, _CATALOG, sigla).strip()
+    program = _HTML_TAG.sub("", _scrape(get_program, _CATALOG, sigla)).strip()
     if not program or program.startswith(_PROGRAM_MISSING):
         raise ToolError(f"Catálogo UC no tiene programa para {sigla}; verifica la sigla con `buscar_en_catalogo`.")
     return program

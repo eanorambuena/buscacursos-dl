@@ -96,7 +96,9 @@ If one says `Approval recommended` and the other `Changes required`: fix whateve
 
 A review written by another AI system — a different model or product than the one running this skill (e.g. GitHub Copilot, Gemini Code Assist, CodeRabbit, a reviewer from another vendor) — is a genuinely independent opinion and can stand in for one of the two subagent reviewers:
 
-- It counts only if it reviewed the **current head** (its `commit_id` matches) or a commit whose later changes it could not care about.
+- It counts only if it reviewed the **current head**: its `commit_id` equals the PR's head SHA. A review of an older commit never counts once newer commits exist.
+- Find them with `gh api "repos/<owner>/<repo>/pulls/<N>/reviews?per_page=100"`: keep reviews whose `user.type` is `Bot` (or whose author is a known AI reviewer app) and whose `commit_id` matches the head, then read their inline comments with `gh api "repos/<owner>/<repo>/pulls/<N>/reviews/<review_id>/comments"`.
+- A non-review does not count: a "quota exceeded", "unable to review" or "skipped" message, or a summary that only describes the diff without assessing it.
 - Its verdict is read the same way: no unresolved `blocker`/`major`-level problem and an explicit approval (an `APPROVED` review, or a summary that says it found no issues) → `Approval recommended`. Anything it flags as a real problem → `Changes required` until fixed.
 - Its findings go through the same "evaluate, fix if pertinent, reply" loop as a subagent's.
 - A review from the same AI that runs this skill (another session or subagent of the same model) is a subagent review, not an outside one.

@@ -21,7 +21,17 @@ class BotChallengeError(Exception):
 
     Reintentar no sirve: hace falta enviar cookies de una sesión de navegador
     que ya pasó la verificación (archivo `.cred` o variable `BC_COOKIES`).
+    Solo se lanza con `cfg["raise-on-challenge"]` (servidor MCP); la CLI recibe
+    la página como antes, sin cachearla, y sus parsers la leen como "sin datos".
     """
+
+
+class ClientErrorPage(Exception):
+    """Respuesta 4xx: se entrega como texto (igual que antes) pero no se cachea."""
+
+    def __init__(self, status: int, text: str):
+        super().__init__(f"HTTP {status}")
+        self.text = text
 
 
 class ServerError(Exception):
@@ -62,13 +72,19 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
     tries = cfg.get("tries", 10)
     while True:
         try:
-            resp = fetchtext()
+            try:
+                resp, cacheable = fetchtext(), True
+            except ClientErrorPage as page:
+                resp, cacheable = page.text, False
             if BOT_CHALLENGE_MARKER in resp[:5000]:
-                raise BotChallengeError(
-                    f"{url} respondió con la verificación anti-bots de la UC; "
-                    "entrega cookies de un navegador que la haya superado"
-                )
-            if not cfg.get("disable-cache"):
+                if cfg.get("raise-on-challenge"):
+                    raise BotChallengeError(
+                        f"{url} respondió con la verificación anti-bots de la UC; "
+                        "entrega cookies de un navegador que la haya superado"
+                    )
+                log.warning("%s respondió con la verificación anti-bots de la UC", url)
+                cacheable = False
+            if cacheable and not cfg.get("disable-cache"):
                 add_to_cache(key, resp)
             return resp
         except BotChallengeError:
@@ -92,6 +108,8 @@ def make_key(obj) -> str:
 def _body(resp: requests.Response) -> str:
     if resp.status_code >= 500:
         raise ServerError(f"HTTP {resp.status_code}")
+    if resp.status_code >= 400:
+        raise ClientErrorPage(resp.status_code, resp.text)
     return resp.text
 
 
