@@ -111,6 +111,19 @@ class BotChallengeTest(unittest.TestCase):
             request.get_text({"timeout": 7, "disable-cache": True}, "https://x")
         self.assertEqual(get.call_args.kwargs["timeout"], 7)
 
+    def test_post_timeout_comes_from_cfg(self):
+        resp = mock.Mock(status_code=200, text="ok")
+        with mock.patch.object(request.requests, "post", return_value=resp) as post:
+            request.post_text({"timeout": 9, "disable-cache": True}, "https://x", {"a": "b"})
+        self.assertEqual(post.call_args.kwargs["timeout"], 9)
+
+    def test_real_5xx_response_is_retried(self):
+        responses = [mock.Mock(status_code=503, text="caída"), mock.Mock(status_code=200, text="ok")]
+        with mock.patch.object(request.requests, "get", side_effect=responses) as get, \
+                mock.patch.object(request, "sleep"):
+            self.assertEqual(request.get_text({"tries": 2}, "https://x/5xx"), "ok")
+        self.assertEqual(get.call_count, 2)
+
 
 class CliChallengeTest(unittest.TestCase):
     """La CLI conserva su comportamiento previo cuando la UC pide la verificación anti-bots."""

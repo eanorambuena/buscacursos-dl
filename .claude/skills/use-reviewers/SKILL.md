@@ -1,6 +1,6 @@
 ---
 name: use-reviewers
-description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until two reviewers recommend approval. A review from another AI system (a different model or product than the one running this skill, e.g. Copilot, Gemini Code Assist, CodeRabbit) on the current head can count as one of the two. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging".
+description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until two reviewers recommend approval. A review from another AI system (a different model family than the one running this skill, e.g. Copilot, Gemini Code Assist, CodeRabbit) on the current head can count as one of the two. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging".
 ---
 
 # Use Reviewers Skill
@@ -94,14 +94,14 @@ If one says `Approval recommended` and the other `Changes required`: fix whateve
 
 ## Reviews From Other AI Systems
 
-A review written by another AI system — a different model or product than the one running this skill (e.g. GitHub Copilot, Gemini Code Assist, CodeRabbit, a reviewer from another vendor) — is a genuinely independent opinion and can stand in for one of the two subagent reviewers:
+A review written by another AI system — a different model family than the one running this skill (e.g. GitHub Copilot, Gemini Code Assist, CodeRabbit, a reviewer from another vendor) — is a genuinely independent opinion and can stand in for one of the two subagent reviewers:
 
 - It counts only if it reviewed the **current head**: its `commit_id` equals the PR's head SHA. A review of an older commit never counts once newer commits exist.
 - Find them with `gh api "repos/<owner>/<repo>/pulls/<N>/reviews?per_page=100"`: keep reviews whose `user.type` is `Bot` (or whose author is a known AI reviewer app) and whose `commit_id` matches the head, then read their inline comments with `gh api "repos/<owner>/<repo>/pulls/<N>/reviews/<review_id>/comments"`.
 - A non-review does not count: a "quota exceeded", "unable to review" or "skipped" message, or a summary that only describes the diff without assessing it.
 - Its verdict is read the same way: no unresolved `blocker`/`major`-level problem and an explicit approval (an `APPROVED` review, or a summary that says it found no issues) → `Approval recommended`. Anything it flags as a real problem → `Changes required` until fixed.
 - Its findings go through the same "evaluate, fix if pertinent, reply" loop as a subagent's.
-- A review from the same AI that runs this skill (another session or subagent of the same model) is a subagent review, not an outside one.
+- "Another AI system" means a different model family from the one running this skill. A review produced by the same model family — another session, a subagent, or a different product built on that same model (e.g. any Claude-based reviewer when Claude runs this skill) — is not an outside review; it counts only as a subagent review.
 - Never request such reviews or wait on their quota; if none is on the PR, dispatch two subagents as usual.
 - If fixes land after it, it no longer covers the current head: for the fresh round (How It Works, step 5) replace it with a new subagent dispatch, unless the outside system re-reviews the new head on its own.
 
