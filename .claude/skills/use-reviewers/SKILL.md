@@ -1,6 +1,6 @@
 ---
 name: use-reviewers
-description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until both recommend approval. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging".
+description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until two reviewers recommend approval. A review from another AI system (a different model or product than the one running this skill, e.g. Copilot, Gemini Code Assist, CodeRabbit) on the current head can count as one of the two. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging".
 ---
 
 # Use Reviewers Skill
@@ -9,6 +9,7 @@ description: Dispatch two independent reviewer subagents on a pull request, fix 
 
 - **Every PR gets reviewed.** After opening a PR (or pushing to one), dispatch independent reviewer subagents yourself (Agent tool, `subagent_type: general-purpose`, no worktree isolation). No hooks, no settings — just calls you make directly in the conversation.
 - Works for any repo, with the `gh` CLI granted to every reviewer (see Tooling Granted to Reviewers): the subagent reads that repo's own agent instructions file (`AGENTS.md`, `CLAUDE.md`, or similar) and `README.md` on the PR's head branch to learn its actual conventions (TDD, exact deps, component patterns, architecture) — nothing about those conventions is hardcoded here.
+- **Reviews from other AI systems count.** Don't request them or wait for them, but if one is already on the PR, treat it as described in Reviews From Other AI Systems.
 
 ## Tooling Granted to Reviewers (Standing Permission)
 
@@ -77,11 +78,11 @@ The loop has no round limit: it runs until both reviewers recommend approval on 
 
 1. **PR opened** → dispatch **both reviewers in parallel** (two `Agent` calls in one message, two different codenames, background, no worktree isolation, `gh` CLI granted). Never seed either with the other's findings — each forms its own opinion from scratch.
 2. **As soon as one reviewer finishes**, start working on its comments — don't wait for the other. For every finding:
-   - Pertinent and testable → fix it test-first (red before green), per the repo's TDD convention.
+   - Pertinent and testable → fix it test-first (red before green), with the repo's test runner.
    - Pertinent but not meaningfully testable (docs, naming, a CI-file nit) → fix directly.
    - Not pertinent → reply explaining why not; don't fix.
    - Never leave a comment unanswered, fixed or not.
-3. Reply on each thread with what changed (and the commit SHA) or why nothing changed (`gh api -X POST repos/<owner>/<repo>/pulls/<N>/comments/<comment_id>/replies -f body=...`; for findings in the review body, one PR comment that answers them all), then resolve the thread. Commit and push.
+3. Reply on each thread with what changed (and the commit SHA) or why nothing changed (`gh api -X POST repos/<owner>/<repo>/pulls/<N>/comments/<comment_id>/replies -f body=...`; for findings in the review body, one PR comment that answers them all), then resolve the thread. Resolving needs GraphQL (`resolveReviewThread`); where GraphQL is blocked, use the environment's REST equivalent if it has one (in Claude Code cloud sessions: `gh api -X POST repos/<owner>/<repo>/pulls/<N>/ccr/comments/<comment_id>/resolve`), and if neither works, the reply is the record — say so in your report. Commit and push.
 4. When the second reviewer finishes, handle its findings the same way.
 5. **After fixes land, get a fresh verdict from both reviewers** on the new diff (new dispatches, new codenames). A reviewer whose last verdict was `Approval recommended` still re-checks if fixes touched anything it could care about.
 6. Repeat until **both** post `Approval recommended` on the current head. The cycle does not end while either is still outstanding or still says `Changes required`.
@@ -91,12 +92,25 @@ The loop has no round limit: it runs until both reviewers recommend approval on 
 
 If one says `Approval recommended` and the other `Changes required`: fix whatever is pertinent in the `Changes required` review (reply either way), then get a fresh verdict from **both** on the settled diff. A single `Changes required` blocks merge regardless of the other's verdict.
 
+## Reviews From Other AI Systems
+
+A review written by another AI system — a different model or product than the one running this skill (e.g. GitHub Copilot, Gemini Code Assist, CodeRabbit, a reviewer from another vendor) — is a genuinely independent opinion and can stand in for one of the two subagent reviewers:
+
+- It counts only if it reviewed the **current head** (its `commit_id` matches) or a commit whose later changes it could not care about.
+- Its verdict is read the same way: no unresolved `blocker`/`major`-level problem and an explicit approval (an `APPROVED` review, or a summary that says it found no issues) → `Approval recommended`. Anything it flags as a real problem → `Changes required` until fixed.
+- Its findings go through the same "evaluate, fix if pertinent, reply" loop as a subagent's.
+- A review from the same AI that runs this skill (another session or subagent of the same model) is a subagent review, not an outside one.
+- Never request such reviews or wait on their quota; if none is on the PR, dispatch two subagents as usual.
+- If fixes land after it, it no longer covers the current head: for the fresh round (How It Works, step 5) replace it with a new subagent dispatch, unless the outside system re-reviews the new head on its own.
+
+So "one outside AI review with approval + one subagent with `Approval recommended`" meets the two-reviewer bar.
+
 ## Ready to Merge
 
 A PR is ready to merge only when:
-- ✓ Two different named reviewers (two distinct subagent dispatches) both say `Approval recommended` on the current head — one approval alone is never enough.
-- ✓ Every finding across all rounds is fixed or explicitly replied to, and every thread is resolved.
-- ✓ Tests / lint / typecheck pass locally and CI is green on the head commit.
+- ✓ Two different named reviewers (two distinct subagent dispatches, or one subagent plus a review from another AI system — see above) both say `Approval recommended` on the current head — one approval alone is never enough.
+- ✓ Every finding across all rounds is fixed or explicitly replied to, and every thread is resolved (or, where the environment cannot resolve threads, answered).
+- ✓ Tests / lint / typecheck pass locally, and CI is green on the head commit (if the repo has CI).
 - ✓ No merge conflicts.
 
 This is the finish line for the review loop — don't wait for a human review unless the repo's own rules or the user require it. **Do not merge unless the user explicitly asks you to**; report that the PR is ready instead.

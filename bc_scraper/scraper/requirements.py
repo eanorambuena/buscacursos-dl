@@ -30,6 +30,6 @@ class _RequirementsParser(HTMLParser):
 
 def get_requirements(cfg, initials):
     parser = _RequirementsParser()
-    query = f"http://catalogo.uc.cl/index.php?tmpl=component&view=requisitos&sigla={initials}"
+    query = f"https://catalogo.uc.cl/index.php?tmpl=component&view=requisitos&sigla={initials}"
     text = get_text(cfg, query)
     return parser.process(text)

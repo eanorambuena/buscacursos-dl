@@ -49,7 +49,7 @@ Si clonaste el repo, el archivo `.mcp.json` ya lo registra para el proyecto: bas
 |---|---|
 | `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
 | `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
-| `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla o prefijo. |
+| `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
 | `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias. |
 | `obtener_programa` | Texto del programa del curso. |
 | `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |

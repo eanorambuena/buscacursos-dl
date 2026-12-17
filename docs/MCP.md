@@ -16,8 +16,9 @@ Problemas encontrados al probar en vivo (diciembre 2026):
 
 | Problema | Efecto | Estado |
 |---|---|---|
-| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta con `BotChallengeError`: falla al primer intento y no se cachea |
-| `requests` sin `timeout` | Un socket colgado bloqueaba el scraper para siempre | `timeout=30` |
+| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta con `BotChallengeError`: falla al primer intento, no se cachea y se ignora si ya estaba en una caché antigua. La CLI conserva su comportamiento: guarda la sección con `quota: {}` y trata una búsqueda bloqueada como "sin resultados" |
+| `requests` sin `timeout` | Un socket colgado bloqueaba el scraper para siempre | `timeout=30` (configurable con `cfg["timeout"]`) |
+| Errores 5xx y respuestas cortas ("too many requests") quedaban en la caché | El reintento de 5 s leía la misma respuesta mala desde la caché | Los 5xx se reintentan sin cachearse; el reintento por respuesta corta ignora la caché (`refresh`) |
 | `log.log("retrying...")` sin nivel | `TypeError` dentro del manejador de errores | `log.info` |
 | Periodos antiguos (p. ej. `2024-1`) devuelven 0 resultados sin error | Parece que el ramo no existe | `bc_periods()` lee los periodos vigentes del selector de Buscacursos y el MCP los informa |
 | Sigla inexistente en Catálogo devuelve "No tiene" ×4 | Parece un ramo sin requisitos | El MCP confirma contra el catálogo antes de responder |
@@ -68,12 +69,14 @@ Basado en [Writing effective tools for agents](https://www.anthropic.com/enginee
 | Pocas herramientas, alineadas con tareas reales | 6 herramientas que responden preguntas de estudiantes, en vez de exponer los 5 endpoints crudos |
 | Nombres sin ambigüedad, en el idioma del dominio | `buscar_secciones`, `obtener_requisitos`; parámetros `sigla`, `nrc`, `periodo` |
 | Valores por defecto sensatos | `periodo` omitido = periodo actual (leído de Buscacursos, no hardcodeado) |
-| Respuestas acotadas | `limite` (30 por defecto, máx. 200) con `truncado: true`; requisitos y programa van por separado para no inflar cada búsqueda (Claude Code avisa sobre 10 mil tokens) |
+| Entradas validadas | Siglas, NRC y periodos se validan con expresiones regulares antes de armar URLs; vacío o con caracteres raros → error que muestra un ejemplo |
+| Respuestas acotadas | `limite` en `buscar_secciones` (30 por defecto) y `buscar_en_catalogo` (50), máx. 200, con `truncado: true`; requisitos y programa van por separado para no inflar cada búsqueda (Claude Code avisa sobre 10 mil tokens) |
 | Errores accionables | "Buscacursos ya no ofrece el periodo 2024-1. Periodos disponibles: 2026-3, 2026-2, 2026-1."; "La sigla ZZZ9999 no existe en Catálogo UC; búscala con `buscar_en_catalogo`." |
 | Contexto del dominio una sola vez | Las `instructions` del servidor explican siglas, periodos (3 = TAV) y el formato de horario `l3` |
 | Anotaciones | Todas con `readOnlyHint: true` y `openWorldHint: true`, así el cliente sabe que son seguras |
 | Salida estructurada | Los tipos de retorno generan `outputSchema`; el cliente recibe JSON validado además del texto |
-| Latencia | Las herramientas reintentan como máximo 3 veces (la CLI sigue con 10), para no superar los tiempos de espera de los clientes |
+| Latencia | Las herramientas usan 2 intentos con timeout de 15 s por request (la CLI sigue con 10 intentos y 30 s). Un request que falla del todo tarda ~32 s; una herramienta encadena hasta 3 requests, así que el peor caso está cerca de 1,5 minutos, por debajo de los tiempos de espera habituales de los clientes |
+| Privacidad | `BC_COOKIES` solo se envía a Buscacursos (no a Catálogo UC) y nunca se registra en los logs |
 
 ## 5. Verificación realizada
 
@@ -83,20 +86,22 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - `listar_periodos` → `2026-3` (actual), `2026-2`, `2026-1`.
 - `buscar_secciones(sigla="IIC")` → secciones con el horario ya decodificado; `sigla="iic2233"` se normaliza.
 - `buscar_secciones(periodo="2024-1")` → error que lista los periodos válidos.
+- `buscar_en_catalogo(nombre="programación")` → 80 ramos, cortados a `limite`; `sigla="MAT"` → 747 ramos, cortados a 50.
 - `buscar_en_catalogo`, `obtener_requisitos("IIC2233")` (`IIC1103 o IIC1102`, equivalencia `(IIC1222)`) y `obtener_programa` → OK.
-- `obtener_requisitos("ZZZ9999")` → error "no existe en Catálogo UC".
+- `obtener_requisitos("ZZZ9999")` → error "no existe en Catálogo UC"; `obtener_programa("ZZZ9999")` → error "no tiene programa".
+- Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
-- Regresión de la CLI: `python main.py --test --skip-quota --skip-program 2026-3` produce el mismo formato de antes.
-- `python -m unittest discover tests`: pruebas sin red del horario, los constructores, los periodos y la detección anti-bots.
+- Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
+- `python -m unittest discover tests`: 20 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo y la capa de herramientas MCP).
 
 ## 6. Pasos siguientes (en orden de valor/esfuerzo)
 
 1. **Publicar en PyPI** (`uv build && uv publish`). La instalación queda en `uvx buscacursos-mcp` y, si se quiere, se puede registrar en el [MCP Registry](https://github.com/modelcontextprotocol/registry).
 2. **CLI como entry point** (`buscacursos-dl = ...`) leyendo `BC_COOKIES` además de `.cred`, sin imprimir las cookies en el log y con argparse. Es un cambio aislado en `main.py`.
-3. **Unificar los dos bucles de "drill-down"** de `CollectCourses` (por sigla y por NRC), que hoy repiten la misma lógica.
+3. **Reemplazar los cinco bucles anidados de "drill-down"** de `CollectCourses.collect` (letra → letra → letra → dígito → dígito) por una función recursiva; hoy repiten la misma lógica en cada nivel.
 4. **Conector remoto para claude.ai**:
    ```bash
    buscacursos-mcp --http --host 0.0.0.0 --port 8000 --allowed-host mcp.ejemplo.cl
    ```
-   Pon HTTPS delante (Cloudflare Tunnel, Fly.io, Railway, …) y agrega `https://mcp.ejemplo.cl/mcp` en Settings → Connectors → Add custom connector. Sin autenticación, cualquiera con la URL puede usarlo; como solo lee datos públicos el riesgo es bajo, pero conviene limitar la tasa de llamadas.
+   Pon HTTPS delante (Cloudflare Tunnel, Fly.io, Railway, …) y agrega `https://mcp.ejemplo.cl/mcp` en Settings → Connectors → Add custom connector. Sin autenticación, cualquiera con la URL puede usarlo; como solo lee datos públicos el riesgo es bajo, pero conviene limitar la tasa de llamadas. **No configures `BC_COOKIES` en un despliegue público sin autenticación**: cualquiera estaría consultando la UC con la sesión de quien entregó esas cookies.
 5. **Paquete MCPB** para Claude Desktop con doble clic (`mcpb init`, `mcpb pack`), una vez que el soporte de `uv` en el manifest esté estable.

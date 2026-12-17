@@ -11,7 +11,7 @@ import binascii
 
 log = logging.getLogger("scraper")
 
-TIMEOUT = 30  # segundos por request
+TIMEOUT = 30  # segundos por request (configurable con cfg["timeout"])
 # Marca de la página anti-bots que la UC antepone a algunos endpoints.
 BOT_CHALLENGE_MARKER = "Verificación de Seguridad"
 
@@ -22,6 +22,10 @@ class BotChallengeError(Exception):
     Reintentar no sirve: hace falta enviar cookies de una sesión de navegador
     que ya pasó la verificación (archivo `.cred` o variable `BC_COOKIES`).
     """
+
+
+class ServerError(Exception):
+    """La UC respondió con un error 5xx: se reintenta y no se guarda en caché."""
 
 
 cache = {}
@@ -47,8 +51,11 @@ def add_to_cache(key: str, resp: str):
 
 
 def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
-    if not cfg.get("disable-cache"):
-        if key in cache:
+    # "refresh" ignora la caché al leer (p. ej. al reintentar una respuesta corta),
+    # pero guarda la respuesta nueva.
+    if not cfg.get("disable-cache") and not cfg.get("refresh"):
+        # Una página anti-bots guardada por versiones anteriores no es un dato válido.
+        if key in cache and BOT_CHALLENGE_MARKER not in cache[key][:5000]:
             log.info("request to %s hit cache", url)
             return cache[key]
 
@@ -82,6 +89,12 @@ def make_key(obj) -> str:
     return binascii.hexlify(hashlib.blake2b(json.dumps(obj).encode(encoding='UTF-8')).digest()).decode("ascii")
 
 
+def _body(resp: requests.Response) -> str:
+    if resp.status_code >= 500:
+        raise ServerError(f"HTTP {resp.status_code}")
+    return resp.text
+
+
 def get_text(cfg, query: str) -> str:
     cookies = cfg.get("cookies")
     key = make_key({
@@ -91,7 +104,8 @@ def get_text(cfg, query: str) -> str:
     })
 
     def fetch():
-        return requests.get(query, headers={"Cookie": cookies}, timeout=TIMEOUT).text
+        return _body(requests.get(query, headers={"Cookie": cookies},
+                                  timeout=cfg.get("timeout", TIMEOUT)))
 
     return get_text_raw(cfg, query, key, fetch)
 
@@ -106,6 +120,7 @@ def post_text(cfg, url: str, form_params: Dict[str, str]):
     })
 
     def post():
-        return requests.post(url, data=form_params, headers={"Cookie": cookies}, timeout=TIMEOUT).text
+        return _body(requests.post(url, data=form_params, headers={"Cookie": cookies},
+                                   timeout=cfg.get("timeout", TIMEOUT)))
 
     return get_text_raw(cfg, f"{url} & {form_params}", key, post)

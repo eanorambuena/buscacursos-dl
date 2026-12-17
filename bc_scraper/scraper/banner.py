@@ -55,6 +55,6 @@ def banner_quota(cfg, nrc: str, period: str):
     if len(resp) < 1000:
         log.warn("Too many request prevention")
         sleep(5)
-        resp = get_text(cfg, url)
+        resp = get_text({**cfg, "refresh": True}, url)
 
     return parser.process(resp)

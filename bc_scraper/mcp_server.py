@@ -16,6 +16,7 @@ Variables de entorno:
 import argparse
 import logging
 import os
+import re
 import sys
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
@@ -35,11 +36,20 @@ log = logging.getLogger("scraper")
 
 T = TypeVar("T")
 
-# Datos que casi no cambian (catálogo, requisitos, programas): caché en memoria.
-# Pocos reintentos: un cliente MCP espera segundos, no los minutos de un scrape masivo.
-_STATIC = {"cookies": os.environ.get("BC_COOKIES") or None, "tries": 3}
-# Datos vivos (secciones, vacantes, periodos): siempre frescos.
-_LIVE = {**_STATIC, "disable-cache": True}
+# Pocos reintentos y timeout corto: un cliente MCP espera segundos, no los minutos
+# de un scrape masivo (peor caso por request: 2 intentos x 15 s).
+_FAST = {"tries": 2, "timeout": 15}
+# Catálogo UC (catálogo, requisitos, programas): casi no cambia, caché en memoria.
+# Sin cookies: son de Buscacursos y Catálogo no las necesita.
+_CATALOG = dict(_FAST)
+# Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
+_LIVE = {**_FAST, "cookies": os.environ.get("BC_COOKIES") or None, "disable-cache": True}
+
+_MAX_RESULTS = 200
+_SIGLA = re.compile(r"[A-Z0-9]{1,10}")
+_NRC = re.compile(r"\d{1,6}")
+_PERIODO = re.compile(r"\d{4}-[1-3]")
+_PROGRAM_MISSING = "Programa de curso no disponible"
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
@@ -58,10 +68,10 @@ server = MCPServer(
 )
 
 
-def _scrape(fn: Callable[..., T], *args: Any) -> T:
+def _scrape(fn: Callable[..., T], cfg: dict, *args: Any) -> T:
     """Llama a un scraper y convierte sus fallas en errores que el modelo pueda corregir."""
     try:
-        return fn(*args)
+        return fn(cfg, *args)
     except BotChallengeError as err:
         raise ToolError(
             "La UC bloqueó la consulta con su verificación anti-bots. Abre buscacursos.uc.cl "
@@ -69,9 +79,22 @@ def _scrape(fn: Callable[..., T], *args: Any) -> T:
             f"entorno BC_COOKIES. Detalle: {err}"
         ) from err
     except Exception as err:
+        # `cfg` no se registra: contiene las cookies del usuario.
         log.exception("falló %s%s", fn.__name__, args)
         raise ToolError(f"No se pudo consultar la UC ({type(err).__name__}: {err}). "
                         "Reintenta en unos segundos.") from err
+
+
+def _code(value: Optional[str], name: str, pattern: "re.Pattern[str]", example: str) -> str:
+    """Normaliza una sigla, NRC o periodo y rechaza lo que no calce (evita URLs inyectadas)."""
+    value = (value or "").strip().upper()
+    if not pattern.fullmatch(value):
+        raise ToolError(f"`{name}` inválido: '{value}'. Ejemplo: {example}.")
+    return value
+
+
+def _limit(limite: int) -> int:
+    return max(1, min(limite, _MAX_RESULTS))
 
 
 def _current_period() -> str:
@@ -80,6 +103,12 @@ def _current_period() -> str:
     if not current:
         raise ToolError("Buscacursos no informó periodos; indica `periodo` explícitamente (p. ej. 2026-1).")
     return current["periodo"]
+
+
+def _period(periodo: Optional[str]) -> str:
+    if periodo is None or not periodo.strip():
+        return _current_period()
+    return _code(periodo, "periodo", _PERIODO, "2026-1")
 
 
 @server.tool(title="Listar periodos", annotations=_READ_ONLY)
@@ -100,19 +129,23 @@ def buscar_secciones(
 ) -> Dict[str, Any]:
     """Busca las secciones dictadas en un periodo por sigla (o prefijo, p. ej. 'IIC22') o por NRC.
 
-    Devuelve los cursos agrupados por sigla con sus secciones: profesores, horario,
-    campus, formato y vacantes (`total_quota` y `available_quota`). No incluye requisitos
-    ni programa: usa `obtener_requisitos` y `obtener_programa`. Para buscar por nombre
-    del ramo usa primero `buscar_en_catalogo` y luego busca aquí por sigla.
+    Indica solo uno de los dos. Devuelve los cursos agrupados por sigla con sus
+    secciones: profesores, horario, campus, formato y vacantes (`total_quota` y
+    `available_quota`). No incluye requisitos ni programa: usa `obtener_requisitos`
+    y `obtener_programa`. Para buscar por nombre del ramo usa primero
+    `buscar_en_catalogo(nombre=...)` y luego busca aquí por sigla.
     Si hay más de `limite` secciones (máximo 200), la respuesta se corta y `truncado`
     es true: afina el prefijo de la sigla.
     """
-    if not sigla.strip() and not nrc.strip():
-        raise ToolError("Indica `sigla` (p. ej. IIC2233 o el prefijo IIC22) o `nrc`.")
-    limite = max(1, min(limite, 200))
-    periodo = periodo or _current_period()
+    if sigla.strip() and nrc.strip():
+        raise ToolError("Indica `sigla` o `nrc`, no ambos.")
     by_nrc = bool(nrc.strip())
-    query = (nrc if by_nrc else sigla).strip().upper()
+    if by_nrc:
+        query = _code(nrc, "nrc", _NRC, "10026")
+    else:
+        query = _code(sigla, "sigla", _SIGLA, "IIC2233 o el prefijo IIC22")
+    limite = _limit(limite)
+    periodo = _period(periodo)
     found = _scrape(bc_search, _LIVE, query, periodo, by_nrc)
 
     courses: Dict[str, dict] = {}
@@ -143,15 +176,20 @@ def buscar_secciones(
 
 
 @server.tool(title="Buscar en Catálogo UC", annotations=_READ_ONLY)
-def buscar_en_catalogo(sigla: str) -> List[Dict[str, Any]]:
-    """Busca ramos en Catálogo UC por sigla o prefijo de sigla (p. ej. 'IIC' o 'MAT1').
+def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> Dict[str, Any]:
+    """Busca ramos en Catálogo UC por sigla o prefijo (p. ej. 'IIC' o 'MAT1') y/o por
+    palabras del nombre (p. ej. 'programación').
 
     Incluye ramos que no se dictan actualmente. Devuelve sigla, nombre, créditos,
-    escuela, nivel y vigencia de cada ramo.
+    escuela, nivel y vigencia de cada ramo. Si hay más de `limite` ramos (máximo 200),
+    la respuesta se corta y `truncado` es true: afina la búsqueda.
     """
-    if not sigla.strip():
-        raise ToolError("Indica una sigla o prefijo de sigla, p. ej. 'IIC22'.")
-    return _scrape(catalogo_search, _STATIC, sigla.strip().upper())
+    if not sigla.strip() and not nombre.strip():
+        raise ToolError("Indica `sigla` (p. ej. 'IIC22') o `nombre` (p. ej. 'programación').")
+    sigla = _code(sigla, "sigla", _SIGLA, "IIC22") if sigla.strip() else ""
+    limite = _limit(limite)
+    found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
+    return {"total": len(found), "truncado": len(found) > limite, "ramos": found[:limite]}
 
 
 @server.tool(title="Obtener requisitos", annotations=_READ_ONLY)
@@ -161,8 +199,8 @@ def obtener_requisitos(sigla: str) -> Dict[str, str]:
 
     En `requisitos`, '(c)' indica correquisito y 'o' / 'y' combinan alternativas.
     """
-    sigla = sigla.strip().upper()
-    req, conn, restr, equiv = _scrape(get_requirements, _STATIC, sigla)
+    sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
+    req, conn, restr, equiv = _scrape(get_requirements, _CATALOG, sigla)
     if {req, conn, restr, equiv} == {"No tiene"} and not _exists_in_catalog(sigla):
         raise ToolError(f"La sigla {sigla} no existe en Catálogo UC; búscala con `buscar_en_catalogo`.")
     return {"sigla": sigla, "requisitos": req, "relacion": conn,
@@ -173,9 +211,9 @@ def obtener_requisitos(sigla: str) -> Dict[str, str]:
 def obtener_programa(sigla: str) -> str:
     """Programa oficial del ramo (descripción, resultados de aprendizaje, contenidos,
     evaluación y bibliografía) en texto plano, según Catálogo UC."""
-    sigla = sigla.strip().upper()
-    program = _scrape(get_program, _STATIC, sigla).strip()
-    if not program:
+    sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
+    program = _scrape(get_program, _CATALOG, sigla).strip()
+    if not program or program.startswith(_PROGRAM_MISSING):
         raise ToolError(f"Catálogo UC no tiene programa para {sigla}; verifica la sigla con `buscar_en_catalogo`.")
     return program
 
@@ -187,13 +225,14 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
     Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele
     exigir cookies de navegador (variable BC_COOKIES).
     """
-    periodo = periodo or _current_period()
-    quota = _scrape(banner_quota, _LIVE, nrc.strip(), periodo)
-    return {"nrc": nrc.strip(), "periodo": periodo, "vacantes": quota}
+    nrc = _code(nrc, "nrc", _NRC, "10026")
+    periodo = _period(periodo)
+    quota = _scrape(banner_quota, _LIVE, nrc, periodo)
+    return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
 
 
 def _exists_in_catalog(sigla: str) -> bool:
-    return any(c["initials"] == sigla for c in _scrape(catalogo_search, _STATIC, sigla))
+    return any(c["initials"] == sigla for c in _scrape(catalogo_search, _CATALOG, sigla))
 
 
 def main(argv: Optional[List[str]] = None) -> None:
