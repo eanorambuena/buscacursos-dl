@@ -1,6 +1,6 @@
 ---
 name: use-reviewers
-description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until both recommend approval. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging", or when GitHub Copilot's review is unavailable (quota exhausted).
+description: Dispatch two independent reviewer subagents on a pull request, fix and answer their findings, and loop until both recommend approval. Use when a PR is opened or updated, when the user asks to review a PR or says "before merging".
 ---
 
 # Use Reviewers Skill
@@ -8,7 +8,6 @@ description: Dispatch two independent reviewer subagents on a pull request, fix 
 ## When to Use
 
 - **Every PR gets reviewed.** After opening a PR (or pushing to one), dispatch independent reviewer subagents yourself (Agent tool, `subagent_type: general-purpose`, no worktree isolation). No hooks, no settings — just calls you make directly in the conversation.
-- **Copilot first, when available**: if GitHub Copilot's automated review can be requested, request it too. When its quota is exhausted (or its last review says so), the subagents are the reviewers of record.
 - Works for any repo, with the `gh` CLI granted to every reviewer (see Tooling Granted to Reviewers): the subagent reads that repo's own agent instructions file (`AGENTS.md`, `CLAUDE.md`, or similar) and `README.md` on the PR's head branch to learn its actual conventions (TDD, exact deps, component patterns, architecture) — nothing about those conventions is hardcoded here.
 
 ## Tooling Granted to Reviewers (Standing Permission)
@@ -95,7 +94,7 @@ If one says `Approval recommended` and the other `Changes required`: fix whateve
 ## Ready to Merge
 
 A PR is ready to merge only when:
-- ✓ Two different named reviewers (two distinct subagent dispatches, or one subagent plus Copilot) both say `Approval recommended` on the current head — one approval alone is never enough.
+- ✓ Two different named reviewers (two distinct subagent dispatches) both say `Approval recommended` on the current head — one approval alone is never enough.
 - ✓ Every finding across all rounds is fixed or explicitly replied to, and every thread is resolved.
 - ✓ Tests / lint / typecheck pass locally and CI is green on the head commit.
 - ✓ No merge conflicts.
