@@ -7,3 +7,6 @@ __pycache__
 /.cred
 /.requestcache*
 /scrapes
+*.egg-info/
+/.venv/
+!/.mcp.json

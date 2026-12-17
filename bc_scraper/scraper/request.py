@@ -11,6 +11,18 @@ import binascii
 
 log = logging.getLogger("scraper")
 
+TIMEOUT = 30  # segundos por request
+# Marca de la página anti-bots que la UC antepone a algunos endpoints.
+BOT_CHALLENGE_MARKER = "Verificación de Seguridad"
+
+
+class BotChallengeError(Exception):
+    """La UC respondió con su página de verificación anti-bots en vez de datos.
+
+    Reintentar no sirve: hace falta enviar cookies de una sesión de navegador
+    que ya pasó la verificación (archivo `.cred` o variable `BC_COOKIES`).
+    """
+
 
 cache = {}
 cachefile = None
@@ -40,20 +52,27 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
             log.info("request to %s hit cache", url)
             return cache[key]
 
-    tries = 10
+    tries = cfg.get("tries", 10)
     while True:
         try:
             resp = fetchtext()
+            if BOT_CHALLENGE_MARKER in resp[:5000]:
+                raise BotChallengeError(
+                    f"{url} respondió con la verificación anti-bots de la UC; "
+                    "entrega cookies de un navegador que la haya superado"
+                )
             if not cfg.get("disable-cache"):
                 add_to_cache(key, resp)
             return resp
+        except BotChallengeError:
+            raise
         except Exception:
             log.error(f"request to {url} failed:")
             log.error(traceback.format_exc())
             tries -= 1
             sleep(1)
             if tries > 0:
-                log.log("retrying...")
+                log.info("retrying...")
             else:
                 break
     raise Exception(f'too many tries to URL "{url}"')
@@ -72,7 +91,7 @@ def get_text(cfg, query: str) -> str:
     })
 
     def fetch():
-        return requests.get(query, headers={"Cookie": cookies}).text
+        return requests.get(query, headers={"Cookie": cookies}, timeout=TIMEOUT).text
 
     return get_text_raw(cfg, query, key, fetch)
 
@@ -87,6 +106,6 @@ def post_text(cfg, url: str, form_params: Dict[str, str]):
     })
 
     def post():
-        return requests.post(url, data=form_params, headers={"Cookie": cookies}).text
+        return requests.post(url, data=form_params, headers={"Cookie": cookies}, timeout=TIMEOUT).text
 
     return get_text_raw(cfg, f"{url} & {form_params}", key, post)

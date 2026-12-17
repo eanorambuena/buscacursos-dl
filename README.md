@@ -20,6 +20,42 @@ Esto permite obtener todo el universo de siglas del catálogo UC (vigentes y no 
 
 Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para descargar en [releases](https://github.com/negamartin/buscacursos-dl/releases) como archivos `.json` gigantes.
 
+## Usar con Claude (MCP)
+
+Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Requiere [uv](https://docs.astral.sh/uv/) (o Python ≥ 3.10 y `pip install .`).
+
+**Claude Code**, sin clonar nada:
+
+```bash
+claude mcp add buscacursos -- uvx --from git+https://github.com/eanorambuena/buscacursos-dl buscacursos-mcp
+```
+
+Si clonaste el repo, el archivo `.mcp.json` ya lo registra para el proyecto: basta con abrir `claude` en la carpeta y aceptar el servidor.
+
+**Claude Desktop**: en Settings → Developer → Edit Config, agrega lo siguiente y reinicia la app por completo (usa la ruta absoluta de `uvx`, que da `which uvx`):
+
+```json
+{
+  "mcpServers": {
+    "buscacursos": {
+      "command": "/ruta/absoluta/a/uvx",
+      "args": ["--from", "git+https://github.com/eanorambuena/buscacursos-dl", "buscacursos-mcp"]
+    }
+  }
+}
+```
+
+| Herramienta | Qué hace |
+|---|---|
+| `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
+| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
+| `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla o prefijo. |
+| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias. |
+| `obtener_programa` | Texto del programa del curso. |
+| `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |
+
+`obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y pásalas al servidor como variable de entorno (`claude mcp add --env BC_COOKIES='...' ...` o `"env": {"BC_COOKIES": "..."}` en Claude Desktop). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
+
 ## Correr el scraper
 
 El primer paso es clonar el repositorio:
