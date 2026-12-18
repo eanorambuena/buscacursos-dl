@@ -152,6 +152,16 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual(result["filas"], [[len(SEED)]])
         self.assertEqual(result["datos"]["requisitos_mas_antiguos"], "2026-09-02")
 
+    def test_search_falls_back_to_the_cache_when_catalogo_is_down(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        with mock.patch.object(mcp_server, "catalogo_search", down):
+            result = mcp_server.buscar_en_catalogo(sigla="MAT16")
+        self.assertEqual(result["fuente"], "caché local")
+        self.assertEqual([r["sigla"] for r in result["ramos"]], ["MAT1610", "MAT1620"])
+        self.assertIn("aviso", result)
+
     def test_refresh_does_not_invent_ramos(self):
         none = ("No tiene",) * 4
         with mock.patch("bc_scraper.actions.refresh_catalogo.get_requirements", return_value=none):
