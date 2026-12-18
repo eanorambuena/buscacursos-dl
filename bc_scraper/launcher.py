@@ -43,7 +43,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     if auto:
         # El actualizador de la versión que quedó cargada (puede ser la nueva).
         fresh = importlib.import_module("bc_scraper.updater")
-        threading.Thread(target=fresh.check, name="buscacursos-update", daemon=True).start()
+        threading.Thread(target=fresh.check, name="actualizar-buscacursos", daemon=True).start()
     server.main(args)
 
 

@@ -1,5 +1,5 @@
 ---
-description: Busca y descarga la versión nueva del conector Buscacursos UC
+description: Descarga la versión nueva del conector Buscacursos UC (el programa, no los datos de los ramos)
 ---
 
 Llama a la herramienta `actualizar_extension` del servidor `buscacursos` y cuéntale al usuario,

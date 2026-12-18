@@ -60,7 +60,7 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 
 ## Actualizaciones
 
-No hace falta reinstalar. Una vez al día el servidor revisa si `main` tiene una versión mayor; si la hay, baja solo el paquete, comprueba que arranque y la usa desde el siguiente inicio de Claude (o tras `/mcp` → **Reconnect**). Para revisar en el momento usa `/buscacursos-update` o pídele a Claude "actualiza buscacursos". `BC_AUTOUPDATE=0` lo desactiva.
+No hace falta reinstalar. Una vez al día el servidor revisa si `main` tiene una versión mayor; si la hay, baja solo el paquete, comprueba que arranque y la usa desde el siguiente inicio de Claude (o tras `/mcp` → **Reconnect**). Para revisar en el momento usa `/actualizar-buscacursos` o pídele a Claude "actualiza buscacursos". `BC_AUTOUPDATE=0` lo desactiva.
 
 ## Cookies (opcional)
 
