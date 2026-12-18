@@ -1,12 +1,15 @@
 """Arma la foto inicial del catálogo que viaja en el paquete: bc_scraper/data/catalogo.jsonl.gz.
 
-    python scripts/build_catalog_seed.py [--out RUTA] [REQUISITOS.jsonl FECHA ...]
+    python scripts/build_catalog_seed.py --descarga CARPETA [--out RUTA] [REQUISITOS.jsonl FECHA ...]
 
-Junta, por sigla:
+Lo normal es pasarle una descarga completa de hoy (`scripts/descargar_catalogo.py CARPETA`).
+Junta, por sigla, y lo que va después gana:
 - los datos de cada ramo de `siglascatalogo.stdout.txt` (nombre, créditos, escuela, vigencia);
 - los requisitos de `checkpoint.catalogo.stdout.txt` (fecha de su commit);
 - los requisitos de cada archivo jsonl extra que se pase con su fecha (AAAA-MM-DD), en el
-  formato {"sigla", "req", "conn", "restr", "equiv"}; el que va después gana.
+  formato {"sigla", "req", "conn", "restr", "equiv"};
+- los ramos (CARPETA/ramos/*.jsonl) y requisitos (CARPETA/requisitos.jsonl, cada uno con su
+  fecha) de la descarga.
 
 Un ramo sin requisitos conocidos queda sin fecha (`actualizado` vacío): el servidor lo
 consultará en Catálogo UC la primera vez que haga falta.
@@ -32,6 +35,13 @@ def _courses(path: Path) -> Iterator[Tuple[str, dict]]:
                 yield match.group(1), json.loads(match.group(2))
 
 
+def _jsonl(path: Path) -> Iterator[dict]:
+    with path.open(encoding="utf-8") as lines:
+        for line in lines:
+            if line.strip():
+                yield json.loads(line)
+
+
 def _commit_date(path: Path) -> str:
     out = subprocess.run(["git", "log", "-1", "--format=%cs", "--", path.name], cwd=ROOT,
                          capture_output=True, text=True, check=True).stdout.strip()
@@ -47,6 +57,7 @@ def _requirements(record: dict, date: str) -> Dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=ROOT / "bc_scraper" / "data" / "catalogo.jsonl.gz")
+    parser.add_argument("--descarga", type=Path, help="carpeta de scripts/descargar_catalogo.py")
     parser.add_argument("extra", nargs="*", help="pares ARCHIVO.jsonl FECHA")
     args = parser.parse_args()
     if len(args.extra) % 2:
@@ -71,13 +82,26 @@ def main() -> None:
                 if r["sigla"] in ramos:
                     ramos[r["sigla"]].update(_requirements(r, date))
 
+    if args.descarga:
+        today = set()
+        for path in sorted((args.descarga / "ramos").glob("*.jsonl")):
+            for r in _jsonl(path):
+                today.add(r["sigla"])
+                ramos.setdefault(r["sigla"], {}).update(r)
+        for r in _jsonl(args.descarga / "requisitos.jsonl"):
+            if r["sigla"] in ramos:
+                ramos[r["sigla"]].update(r)
+        print(f"descarga: {len(today)} ramos hoy; {len(set(ramos) - today)} solo en datos anteriores")
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
     # mtime=0: el mismo contenido da el mismo archivo, byte a byte.
     with open(args.out, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
         for sigla in sorted(ramos):
             gz.write((json.dumps(ramos[sigla], ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
-    with_req = sum("actualizado" in r for r in ramos.values())
-    print(f"{args.out}: {len(ramos)} ramos, {with_req} con requisitos")
+    dates: Dict[str, int] = {}
+    for r in ramos.values():
+        dates[r.get("actualizado", "sin requisitos")] = dates.get(r.get("actualizado", "sin requisitos"), 0) + 1
+    print(f"{args.out}: {len(ramos)} ramos; por fecha de requisitos: {dict(sorted(dates.items()))}")
 
 
 if __name__ == "__main__":
