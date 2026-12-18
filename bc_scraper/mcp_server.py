@@ -309,7 +309,7 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
       WHERE q.requiere = 'MAT1610' AND r.vigente = 1
     - equivalencias(sigla, equivalente): una fila por sigla equivalente.
 
-    Si hay más de `limite` filas (máximo 200) o las filas pasan de 80 mil caracteres en
+    Si hay más de `limite` filas (máximo 200) o las filas pasan de 60 mil caracteres en
     JSON, se corta y `truncado` es true (con un `aviso` si fue por tamaño): agrega
     filtros, ORDER BY o un COUNT(*), o pide menos columnas. Si el usuario quiere datos más
     recientes, ofrécele `actualizar_catalogo`.

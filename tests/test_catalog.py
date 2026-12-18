@@ -110,6 +110,15 @@ class CatalogCacheTest(unittest.TestCase):
         self.assertEqual((len(many["filas"]), many["truncado"]), (1, True))
         self.assertLessEqual(len(calls), 3)
 
+    def test_a_value_bigger_than_the_cap_is_not_converted(self):
+        # Ni a hex ni a JSON: con 3.10 (sin el límite de 10 millones) eso costaba varias veces el valor.
+        cache, _ = _fresh_cache()
+        from bc_scraper import catalog_cache
+        with mock.patch.object(catalog_cache, "_json_value", wraps=catalog_cache._json_value) as convert:
+            answer = cache.query(f"SELECT zeroblob({_MAX_CHARS}), 'x'", 5)
+        self.assertEqual((answer["filas"], answer["truncado"]), ([], True))
+        convert.assert_not_called()
+
     def test_a_huge_value_stops_the_query_instead_of_filling_memory(self):
         cache, _ = _fresh_cache()
         # zeroblob no reserva memoria: pasa del límite de SQLite (1000 millones) en toda versión.
@@ -970,12 +979,26 @@ class RecetasTest(unittest.TestCase):
         self.assertLessEqual({"BC_COOKIES", "HTTPS_PROXY", "LC_ALL", "BC_CACHE_DIR"}, names)
 
     def test_a_recipe_that_replaces_its_folder_with_a_file_does_not_break_the_next(self):
-        code = ("import os, shutil\nhere = os.getcwd()\nshutil.rmtree(here)\n"
-                "open(here, 'w').close()\nprint('reemplazada', os.path.isfile(here))")
-        self.assertEqual(recetas.run(code=code)["salida"].strip(), "reemplazada True")
+        if os.name == "nt":  # Windows no deja borrar la carpeta actual: la cambia la prueba
+            recetas.run(code="print(1)")
+            folder = recetas.directory() / "salidas"
+            shutil.rmtree(folder)
+            folder.write_text("")
+        else:
+            code = ("import os, shutil\nhere = os.getcwd()\nshutil.rmtree(here)\n"
+                    "open(here, 'w').close()\nprint('reemplazada', os.path.isfile(here))")
+            self.assertEqual(recetas.run(code=code)["salida"].strip(), "reemplazada True")
         out = recetas.run(code="print('sigue')")
         self.assertEqual((out["codigo_salida"], out["salida"].strip()), (0, "sigue"))
         self.assertTrue(Path(out["carpeta"]).is_dir())
+
+    @unittest.skipIf(os.name == "nt", "en Windows chmod solo cambia el atributo de solo lectura")
+    def test_a_recipe_that_locks_its_folder_does_not_break_the_next(self):
+        self.assertEqual(recetas.run(code="import os\nos.chmod(os.getcwd(), 0)\nprint('cerrada')")["salida"].strip(),
+                         "cerrada")
+        out = recetas.run(code="print('sigue')")
+        self.assertEqual((out["codigo_salida"], out["salida"].strip()), (0, "sigue"))
+        self.assertEqual(os.stat(out["carpeta"]).st_mode & 0o700, 0o700)
 
     def test_a_bad_call_leaves_no_loose_script_behind(self):
         before = set(recetas.directory().glob(".suelta-*"))

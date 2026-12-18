@@ -109,11 +109,14 @@ def _passed_on(name: str) -> bool:
 
 def _outputs() -> Path:
     """La carpeta donde corre la receta. Si una receta anterior la cambió por un archivo
-    (puede borrar su propia carpeta), se vuelve a crear."""
+    (puede borrar su propia carpeta) se vuelve a crear, y si le quitó los permisos se los
+    devuelve."""
     workdir = directory() / "salidas"
     if not workdir.is_dir():
         workdir.unlink(missing_ok=True)
     workdir.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt" and workdir.stat().st_mode & 0o700 != 0o700:
+        workdir.chmod(workdir.stat().st_mode | 0o700)
     return workdir
 
 

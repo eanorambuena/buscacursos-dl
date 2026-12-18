@@ -49,9 +49,10 @@ _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
 # Tope de las filas de una respuesta de query, en JSON con la sangría del SDK. 200 filas
-# de todas las columnas de ramos ocupan unos 45 mil; con esto la respuesta queda dentro
-# del límite por defecto de Claude Code para un MCP (25 mil tokens).
-_MAX_CHARS = 80_000
+# de todas las columnas de ramos ocupan unos 45 mil; con esto la respuesta apunta a quedar
+# dentro del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos
+# llenos de siglas (unos 2,5 caracteres por token).
+_MAX_CHARS = 60_000
 _TOO_BIG = (f"Las filas pasaban de {_MAX_CHARS // 1000} mil caracteres y se cortaron: pide menos "
             "columnas o filas, o acorta los textos con substr().")
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
@@ -126,6 +127,13 @@ def seed_records() -> Iterable[Dict[str, Any]]:
     with seed.open("rb") as raw, gzip.open(raw, "rt", encoding="utf-8") as lines:
         for line in lines:
             yield json.loads(line)
+
+
+def _raw_size(value: Any) -> int:
+    """Lo mínimo que ocupa un valor en JSON, sin convertirlo."""
+    if isinstance(value, bytes):
+        return 2 * len(value)
+    return len(value) if isinstance(value, str) else 1
 
 
 def _json_size(values: List[Any]) -> int:
@@ -330,6 +338,11 @@ class CatalogCache:
                     for row in iter(cur.fetchone, None):
                         if len(out) == max_rows:
                             truncated = True
+                            break
+                        # Cota barata primero: el JSON nunca es más corto que el valor (un BLOB
+                        # va en hex, el doble), así que lo enorme no se convierte.
+                        if size + sum(_raw_size(v) for v in row) > _MAX_CHARS:
+                            truncated, warning = True, _TOO_BIG
                             break
                         values = [_json_value(v) for v in row]
                         size += _json_size(values)
