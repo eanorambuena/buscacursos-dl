@@ -5,8 +5,10 @@ con la que está corriendo. Si hay una mayor, descarga el zip del repositorio, e
 solo el paquete `bc_scraper` en `<caché>/codigo/<versión>/` y comprueba en un proceso
 aparte que se pueda importar con las dependencias ya instaladas. El lanzador
 (`launcher.py`) usa esa copia desde el siguiente inicio; si algo falla, sigue con la
-que vino instalada. Solo se publica lo que sube de versión: un commit a medias en
-`main` no llega a nadie.
+que vino instalada. Solo se descarga cuando sube la versión, pero lo que se baja es
+`main` en ese momento (no el commit que la subió): hay que subir `__version__` cuando
+`main` está listo, y no dejar commits a medias en `main` después de subirla, porque
+quien descargue esa versión más tarde también los recibe.
 
 Solo usa la biblioteca estándar y requests: corre antes de cargar el servidor.
 """

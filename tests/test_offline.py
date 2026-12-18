@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import atexit
 import importlib.util
 import json
 import os
@@ -16,7 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 # Ninguna prueba toca el caché real del usuario.
-os.environ.setdefault("BC_CACHE_DIR", tempfile.mkdtemp(prefix="bc-test-"))
+if "BC_CACHE_DIR" not in os.environ:
+    os.environ["BC_CACHE_DIR"] = tempfile.mkdtemp(prefix="bc-test-")
+    atexit.register(shutil.rmtree, os.environ["BC_CACHE_DIR"], True)
 
 from bc_scraper import mcp_server  # noqa: E402
 from bc_scraper.actions.collect import CollectCourses, build_course, build_section  # noqa: E402

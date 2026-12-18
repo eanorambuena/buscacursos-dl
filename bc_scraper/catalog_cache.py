@@ -55,16 +55,29 @@ def _today() -> str:
     return datetime.date.today().isoformat()
 
 
-def _valid(r: Any) -> bool:
-    """Una línea del overlay con los tipos del esquema (una receta puede escribir ese archivo:
-    una línea mal formada se ignora en vez de romper el caché en cada inicio)."""
-    if not isinstance(r, dict) or not isinstance(r.get("sigla"), str):
+def _text(v: Any) -> bool:
+    """Un texto que SQLite acepta (sin surrogates sueltos, que no se pasan a UTF-8)."""
+    if not isinstance(v, str):
         return False
-    if not isinstance(r.get("visto", ""), str):
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _valid(r: Any) -> bool:
+    """Una línea del overlay que SQLite acepta con los tipos del esquema (una receta puede
+    escribir ese archivo: una línea mal formada se ignora en vez de romper el caché en
+    cada inicio)."""
+    if not isinstance(r, dict) or not _text(r.get("sigla")) or not _text(r.get("visto", "")):
         return False
     for k in FIELDS:
         v = r.get(k)
-        ok = (type(v) is int or type(v) is bool) if k in _INT_FIELDS else isinstance(v, str)
+        if k in _INT_FIELDS:
+            ok = type(v) is bool or (type(v) is int and -(2 ** 63) <= v < 2 ** 63)
+        else:
+            ok = _text(v)
         if v is not None and not ok:
             return False
     return True
@@ -156,7 +169,8 @@ class CatalogCache:
         if not self._overlay or not self._overlay.exists():
             return []
         lines = []
-        with self._overlay.open(encoding="utf-8") as f:
+        # errors="replace": una línea cortada a medio carácter no corta la lectura.
+        with self._overlay.open(encoding="utf-8", errors="replace") as f:
             for line in f:
                 try:
                     r = json.loads(line)

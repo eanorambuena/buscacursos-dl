@@ -41,6 +41,14 @@ def _load_server(auto: bool):
 STARTUP_GRACE = 60  # una copia que se cae antes de esto no arranca: se marca como fallida
 
 
+def _client_gone(err: BaseException) -> bool:
+    """El cliente cerró la conexión (p. ej. se cerró Claude): no es culpa de la copia."""
+    if isinstance(err, (BrokenPipeError, ConnectionResetError, EOFError)):
+        return True
+    group = getattr(err, "exceptions", None)  # ExceptionGroup (anyio) en Python 3.11+
+    return isinstance(group, tuple) and bool(group) and all(_client_gone(e) for e in group)
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     auto = os.environ.get("BC_AUTOUPDATE", "1") != "0" and "--http" not in args
@@ -55,7 +63,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     except Exception as err:
         # Importó pero se cae al partir: la próxima vez se usa la anterior (o la instalada).
         copy = Path(server.__file__).resolve().parent.parent
-        if auto and copy.parent == updater.code_dir().resolve() and \
+        if auto and copy.parent == updater.code_dir().resolve() and not _client_gone(err) and \
                 time.monotonic() - started < STARTUP_GRACE:
             updater.mark_broken(copy, f"{type(err).__name__}: {err}")
         raise

@@ -10,16 +10,19 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
   caché del catálogo; no se pueden leer las carpetas personales del usuario.
 - nada que contenga código que corre fuera del sandbox (el paquete y las copias que
   baja el actualizador) se puede mover, borrar ni cambiar de permisos;
-- no se pueden crear enlaces, usar dir_fd, ni cambiar archivos por su descriptor
-  (por eso shutil.rmtree y os.fwalk no funcionan dentro de una receta).
+- no se pueden crear enlaces, FIFOs ni nodos, usar dir_fd, ni cambiar archivos por su
+  descriptor (por eso shutil.rmtree y os.fwalk no funcionan dentro de una receta);
+- en Windows, CopyFile2 (shutil.copy) se revisa como lectura y escritura, y no se pueden
+  abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
 
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
 hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
 un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host, y una
-conexión SQLite a la que se le quita el autorizador puede volver a usar ATTACH). Por eso
-el cliente pide confirmación antes de ejecutar una receta.
+conexión SQLite creada sin sqlite3.connect (p. ej. con sqlite3.Connection(...)) o a la
+que se le quita el autorizador puede volver a usar ATTACH). Por eso el cliente pide
+confirmación antes de ejecutar una receta.
 """
 import os
 import pathlib
@@ -38,7 +41,8 @@ from urllib.parse import unquote, urlsplit
 ALLOWED_DOMAIN = "uc.cl"
 _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
                      "os.forkpty", "os.startfile", "os.kill", "os.killpg", "pty.", "_winapi.CreateProcess",
-                     "_winapi.OpenProcess", "_winapi.TerminateProcess",
+                     "_winapi.OpenProcess", "_winapi.TerminateProcess", "_winapi.CreateFile",
+                     "_winapi.CreateJunction", "_winapi.CreateNamedPipe",
                      "ctypes.", "os.add_dll_directory", "winreg.Create", "winreg.Delete",
                      "winreg.Set", "webbrowser.", "sqlite3.enable_load_extension",
                      "sqlite3.load_extension",
@@ -47,14 +51,16 @@ _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
                      "sys._current_exceptions", "socket.gethostbyaddr", "socket.getnameinfo",
                      # un enlace hace que lo que escribe el servidor (fuera del sandbox) caiga en otro lado
                      "os.symlink", "os.link")
+# posix/nt ya están cargados (os los usa); volver a cargarlos traería mkfifo y mknod de vuelta.
 _BLOCKED_IMPORTS = {"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi", "_xxsubinterpreters",
-                    "_interpreters"}
+                    "_interpreters", "posix", "nt"}
 _FRAME_ATTRS = {"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"}
 _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
 _PATH_TYPES = (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)
 _HERE = os.path.normcase(os.path.abspath(__file__))
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
-                 "os.chmod": 1, "os.chown": 1, "os.truncate": 1,
+                 "os.chmod": 1, "os.chown": 1, "os.truncate": 1, "os.chflags": 1, "os.setxattr": 1,
+                 "os.removexattr": 1,
                  "os.utime": 1, "shutil.rmtree": 1, "shutil.move": 2, "shutil.copytree": 2}
 # Posición de los argumentos dir_fd en cada evento (-1 si no se dio). Una ruta relativa a
 # un descriptor de carpeta no se puede revisar contra la carpeta de trabajo: no se permite.
@@ -249,6 +255,9 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
                 check_write(path, fd_ok=True)
             else:
                 check_read(path)
+        elif event == "_winapi.CopyFile2":  # shutil.copy en Windows: no pasa por open()
+            check_read(args[0])
+            check_write(args[1])
         elif event == "sqlite3.connect":
             check_write(_sqlite_path(args[0]))
         elif event in _WRITE_EVENTS:
@@ -270,17 +279,41 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     # ATTACH (y VACUUM INTO, que lo usa) escribe y lee archivos sin evento de auditoría:
     # las conexiones que abre sqlite3.connect lo traen prohibido. El evento
     # sqlite3.connect/handle llega antes de que la conexión esté lista para esto.
+    import sqlite3.dbapi2
+
     real_connect = sqlite3.connect
+    Connection = sqlite3.Connection
 
     def connect(*a: Any, **kw: Any) -> sqlite3.Connection:
         db = real_connect(*a, **kw)
-        db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ATTACH
-                          else sqlite3.SQLITE_OK)
-        if hasattr(db, "setlimit"):
-            db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        # Los métodos de la clase base: una factory= podría reemplazarlos.
+        Connection.set_authorizer(db, lambda action, *_: sqlite3.SQLITE_DENY
+                                  if action == sqlite3.SQLITE_ATTACH else sqlite3.SQLITE_OK)
+        if hasattr(Connection, "setlimit"):
+            Connection.setlimit(db, sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         return db
 
-    sqlite3.connect = connect
+    sqlite3.connect = sqlite3.dbapi2.connect = connect
+
+    # os.open con una ruta relativa se bloquea (el evento no trae dir_fd); sin dir_fd, la
+    # ruta se vuelve absoluta antes, así Path("x").touch() sigue funcionando.
+    real_open = os.open
+
+    def os_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
+        if dir_fd is None and type(path) in (str, bytes, *_PATH_TYPES):
+            path = os.path.abspath(plain(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    os.open = os_open
+
+    # mkfifo y mknod no tienen evento de auditoría: crean archivos en cualquier carpeta.
+    def no_node(*_: Any, **__: Any) -> None:
+        deny("crear FIFOs o nodos")
+
+    for module in (os, sys.modules.get("posix")):
+        for name in ("mkfifo", "mknod"):
+            if module is not None and hasattr(module, name):
+                setattr(module, name, no_node)
 
     if hasattr(subprocess, "_fork_exec"):
         subprocess._fork_exec = no_fork_exec

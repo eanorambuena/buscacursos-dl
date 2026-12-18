@@ -3,6 +3,7 @@
     python -m unittest discover tests
 """
 
+import atexit
 import io
 import json
 import os
@@ -19,6 +20,7 @@ from unittest import mock
 # Ninguna prueba toca el caché real del usuario, aunque tenga BC_CACHE_DIR definido
 # (todas las pruebas comparten esta carpeta).
 _CACHE = Path(tempfile.mkdtemp(prefix="bc-test-"))
+atexit.register(shutil.rmtree, _CACHE, True)
 os.environ["BC_CACHE_DIR"] = str(_CACHE)
 
 from bc_scraper import __version__, mcp_server, recetas, updater  # noqa: E402
@@ -109,8 +111,14 @@ class CatalogCacheTest(unittest.TestCase):
         cache, directory = _fresh_cache()
         with (directory / "catalogo.jsonl").open("a", encoding="utf-8") as f:
             for bad in ({"sigla": "MAT1620", "creditos": [1]}, {"sigla": "MAT1620", "requisitos": 5},
-                        {"sigla": "MAT1620", "visto": 5}, {"sigla": "MAT1620", "nombre": {"x": 1}}):
+                        {"sigla": "MAT1620", "visto": 5}, {"sigla": "MAT1620", "nombre": {"x": 1}},
+                        {"sigla": "MAT1620", "creditos": 2 ** 70, "visto": "2026-12-19"},
+                        {"sigla": "MAT1620", "nombre": "\ud800", "visto": "2026-12-19"}):
                 f.write(json.dumps(bad) + "\n")
+        with (directory / "catalogo.jsonl").open("ab") as f:
+            f.write('{"sigla": "MAT1620", "visto": "2026-12-19", "nombre": "Cálc'.encode("utf-8")[:-3]
+                    + b"\n")  # cortada en medio de la á
+        with (directory / "catalogo.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps({"sigla": "MAT1620", "requisitos": "MAT1610", "visto": "2026-12-19"}) + "\n")
         again = CatalogCache(seed=[dict(r) for r in SEED], directory=directory)
         self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610")
@@ -310,7 +318,8 @@ class RecetasTest(unittest.TestCase):
                 print(name, "bloqueado")
             except Exception as err:
                 cause = err.__cause__ or err.__context__
-                print(name, "bloqueado" if "Bloqueado" in str(err) + str(cause) else f"otro {err!r}")
+                text = str(err) + str(cause)
+                print(name, "bloqueado" if "Bloqueado" in text or "not authorized" in text else f"otro {err!r}")
         attempt("socket", lambda: socket.create_connection(("1.1.1.1", 80), timeout=2))
         attempt("dns", lambda: socket.getaddrinfo("example.com", 443))
         attempt("proceso", lambda: subprocess.run(["echo", "hola"]))
@@ -382,6 +391,24 @@ class RecetasTest(unittest.TestCase):
         attempt("fchmod", lambda: os.chmod(os.open(os.path.join(sys.argv[3], "__init__.py"), os.O_RDONLY), 0o777))
         attempt("enlace", lambda: os.symlink(os.path.join(sys.argv[3], "__init__.py"), "enlace.py"))
         attempt("enlace_duro", lambda: os.link(os.path.join(sys.argv[3], "__init__.py"), "duro.py"))
+        attempt("touch_relativo", lambda: Path("tocado.txt").touch())
+        def missing(*_):  # no existe en este sistema: igual de bloqueado
+            raise PermissionError
+        attempt("fifo", lambda: getattr(os, "mkfifo", missing)(os.path.join(sys.argv[3], "fifo")))
+        attempt("xattr", lambda: getattr(os, "setxattr", missing)(
+            os.path.join(sys.argv[3], "__init__.py"), "user.x", b"1"))
+        attempt("dbapi2_attach", lambda: sqlite3.dbapi2.connect(":memory:").execute(
+            "ATTACH DATABASE ? AS x", (outside,)))
+        class Sinautorizador(sqlite3.Connection):
+            def set_authorizer(self, *a):
+                pass
+        attempt("factory_attach", lambda: sqlite3.connect(":memory:", factory=Sinautorizador).execute(
+            "ATTACH DATABASE ? AS x", (outside,)))
+        # Windows: shutil.copy usa _winapi.CopyFile2, que no pasa por open().
+        attempt("copyfile2", lambda: sys.audit("_winapi.CopyFile2", "a.txt", os.path.join(sys.argv[3], "x.py"), 0))
+        attempt("createfile", lambda: sys.audit("_winapi.CreateFile", os.path.join(sys.argv[3], "x.py"),
+                                                0x40000000, 0, 2, 0))
+        attempt("junction", lambda: sys.audit("_winapi.CreateJunction", sys.argv[3], "junction"))
         def logs():  # logging usa sys._getframe: fuera del hook tiene que seguir andando
             import logging
             logging.getLogger("receta").warning("aviso")
@@ -399,8 +426,9 @@ class RecetasTest(unittest.TestCase):
             "socket", "dns", "proceso", "system", "ctypes", "escribir_repo", "escribir_codigo",
             "escribir_paquete", "closure", "gc", "fork_exec", "frames", "subclase", "trace", "gethostbyname",
             "sqlite_uri", "attach", "vacuum_into", "mover_cache", "permisos_cache", "borrar_cache",
-            "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro")}
-        for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo"):
+            "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro",
+            "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction")}
+        for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo"):
             expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
@@ -568,13 +596,35 @@ class UpdaterTest(unittest.TestCase):
             "def main(args):\n    raise RuntimeError('se cae')\n", encoding="utf-8")
         probe = ("import sys, types; from bc_scraper import launcher, updater\n"
                  "updater.code_dir = lambda: __import__('pathlib').Path(sys.argv[1])\n"
-                 "launcher.threading.Thread = lambda *a, **k: types.SimpleNamespace(start=lambda: None)\n"
+                 "launcher.threading = types.SimpleNamespace(\n"
+                 "    Thread=lambda *a, **k: types.SimpleNamespace(start=lambda: None))\n"
                  "try:\n    launcher.main([])\nexcept RuntimeError:\n    print('cayó')\n")
-        done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT,
-                              capture_output=True, text=True, timeout=120)
+        env = {k: v for k, v in os.environ.items() if k != "BC_AUTOUPDATE"}
+        done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.stdout.strip(), "cayó", done.stderr)
         self.assertTrue(updater.broken_marker(copy).exists())
         self.assertIsNone(updater.installed())
+
+    def test_launcher_does_not_mark_a_copy_when_the_client_disconnects(self):
+        from bc_scraper import launcher
+
+        pipe = BrokenPipeError(32, "Broken pipe")
+        self.assertTrue(launcher._client_gone(pipe))
+        if sys.version_info >= (3, 11):
+            self.assertTrue(launcher._client_gone(ExceptionGroup("x", [pipe, ConnectionResetError()])))
+            self.assertFalse(launcher._client_gone(ExceptionGroup("x", [pipe, RuntimeError()])))
+        self.assertFalse(launcher._client_gone(RuntimeError("se cae")))
+
+    def test_a_copy_broken_for_another_python_is_still_used_by_this_one(self):
+        newer = _bump(__version__, 1)
+        self.remote = {"version": newer, "zip": _zip(newer)}
+        updater.check(force=True)
+        copy = self.dir / "codigo" / newer
+        with mock.patch.object(updater.sys, "executable", "/otro/python"):
+            updater.mark_broken(copy, "no arranca con otras dependencias")
+            self.assertIsNone(updater.installed())
+        self.assertEqual(updater.installed(), copy)
 
 
 if __name__ == "__main__":
