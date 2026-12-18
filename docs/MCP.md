@@ -31,10 +31,10 @@ Problemas encontrados al probar en vivo (diciembre 2026):
 |---|---|---|---|
 | **A. Pulir la CLI** (argparse, `--out`, cookies por env, `pip install`) | Bajo | Quien ya programa | Sigue siendo un scrape masivo de horas para responder preguntas puntuales |
 | **B. Servidor MCP local (stdio)** | Bajo: un archivo adaptador + `pyproject.toml` | Usuarios de Claude Code y Claude Desktop | Necesita uv o Python en la máquina |
-| **C. Paquete MCPB** (`.mcpb`, instalación con doble clic en Claude Desktop) | Medio | Usuarios sin terminal | El soporte de `server.type: "uv"` (manifest 0.4) es reciente; empaquetar Python con dependencias compiladas es frágil. El directorio de Anthropic ya no acepta envíos MCPB |
+| **C. Paquete MCPB** (`.mcpb`, instalación con doble clic en Claude Desktop) | Medio | Usuarios sin terminal | Con `server.type: "uv"` (manifest 0.4) no se empaqueta Python: Desktop instala las dependencias. Requiere una versión de Desktop que soporte manifest 0.4. El directorio de Anthropic ya no acepta envíos MCPB, así que se reparte por Releases |
 | **D. Conector remoto** (Streamable HTTP público) | Medio/alto: hosting, HTTPS, límites | claude.ai web y móvil, sin instalar nada | Hay que operar un servicio; la IP del servidor puede caer en la verificación anti-bots; límites de ~150 mil caracteres y 240 s por llamada |
 
-**Recomendación: B ahora; D cuando haya hosting; C opcional.** B entrega casi todo el valor (preguntas en lenguaje natural, datos en vivo) con un archivo nuevo. El mismo código ya soporta D (`--http`), así que llegar ahí es un tema de despliegue y no de código.
+**Recomendación: B y C ahora (B como plugin de Claude Code/Cowork, C para el chat de Claude Desktop, sobre todo en Windows); D cuando haya hosting.** B entrega casi todo el valor (preguntas en lenguaje natural, datos en vivo) con un archivo nuevo. El mismo código ya soporta D (`--http`), así que llegar ahí es un tema de despliegue y no de código.
 
 ## 3. Arquitectura
 
@@ -92,7 +92,20 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 20 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo y la capa de herramientas MCP).
+- `python -m unittest discover tests`: 33 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP y la coherencia entre plugin, extensión `.mcpb` y servidor).
+
+### Instalación en un computador vacío
+
+`scripts/mcp-smoke.sh <comando>` habla MCP por stdio usando solo bash: `initialize`, `tools/list`, `listar_periodos`, `obtener_requisitos("IIC2233")` y una búsqueda con tildes, para comprobar UTF-8 en Windows. Se corrió así:
+
+| Entorno | Plugin (`uvx --from <zip de GitHub>`) | Extensión `.mcpb` (`uv run --directory <ext> server.py`) |
+|---|---|---|
+| Debian sin Python, sin git, sin uv | falla: `uvx: command not found` (uv es el único requisito) | n/a (lo pone Claude Desktop) |
+| Debian sin Python ni git, con solo uv | OK (uv bajó CPython 3.15) | OK |
+| GitHub Actions `windows-latest`, uv con el instalador oficial, `UV_PYTHON_PREFERENCE=only-managed` | OK (uv bajó CPython 3.12) | OK |
+| GitHub Actions `ubuntu-latest` y `macos-latest`, igual | OK | OK |
+
+Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`. Que Claude Desktop ponga uv para las extensiones de tipo `uv` (manifest 0.4) lo dice la especificación MCPB; aquí se probó el mismo comando, no la app.
 
 ## 6. Pasos siguientes (en orden de valor/esfuerzo)
 
@@ -104,4 +117,4 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
    buscacursos-mcp --http --host 0.0.0.0 --port 8000 --allowed-host mcp.ejemplo.cl
    ```
    Pon HTTPS delante (Cloudflare Tunnel, Fly.io, Railway, …) y agrega `https://mcp.ejemplo.cl/mcp` en Settings → Connectors → Add custom connector. Sin autenticación, cualquiera con la URL puede usarlo; como solo lee datos públicos el riesgo es bajo, pero conviene limitar la tasa de llamadas. **No configures `BC_COOKIES` en un despliegue público sin autenticación**: cualquiera estaría consultando la UC con la sesión de quien entregó esas cookies.
-5. **Paquete MCPB** para Claude Desktop con doble clic (`mcpb init`, `mcpb pack`), una vez que el soporte de `uv` en el manifest esté estable.
+5. **Fijar versiones**: el plugin descarga el zip de `main`; tras publicar un tag `vX.Y.Z` conviene apuntarlo a ese tag (o a PyPI) para que una instalación no cambie sola.

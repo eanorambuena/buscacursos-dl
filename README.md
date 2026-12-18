@@ -22,28 +22,19 @@ Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para d
 
 ## Usar con Claude (MCP)
 
-Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Requiere [uv](https://docs.astral.sh/uv/) (o Python ≥ 3.10 y `pip install .`).
+Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" lo instala en los tres sistemas partiendo de un computador sin Python.
 
-**Claude Code**, sin clonar nada:
+- **Claude Desktop (chat normal), sin instalar nada más**: descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) y ábrelo con doble clic (o arrástralo a Configuración → Extensiones). Claude Desktop descarga Python y las dependencias por su cuenta.
+- **Claude Code o Cowork, como plugin** (requiere [uv](https://docs.astral.sh/uv/getting-started/installation/); en Windows `winget install --id=astral-sh.uv -e`):
 
-```bash
-claude mcp add buscacursos -- uvx --from git+https://github.com/eanorambuena/buscacursos-dl buscacursos-mcp
-```
+  ```
+  /plugin marketplace add eanorambuena/buscacursos-dl
+  /plugin install buscacursos-uc@buscacursos-dl
+  ```
 
-Si clonaste el repo, el archivo `.mcp.json` ya lo registra para el proyecto: basta con abrir `claude` en la carpeta y aceptar el servidor.
+  En Cowork: **Agregar → Agregar marketplace** → `eanorambuena/buscacursos-dl`.
 
-**Claude Desktop**: en Settings → Developer → Edit Config, agrega lo siguiente y reinicia la app por completo (usa la ruta absoluta de `uvx`, que da `which uvx`):
-
-```json
-{
-  "mcpServers": {
-    "buscacursos": {
-      "command": "/ruta/absoluta/a/uvx",
-      "args": ["--from", "git+https://github.com/eanorambuena/buscacursos-dl", "buscacursos-mcp"]
-    }
-  }
-}
-```
+Detalles, requisitos y lo que la instalación no puede resolver están en [plugins/buscacursos-uc/README.md](plugins/buscacursos-uc/README.md). Si clonaste el repo, el archivo `.mcp.json` ya registra el servidor para el proyecto: basta con abrir `claude` en la carpeta y aceptarlo.
 
 | Herramienta | Qué hace |
 |---|---|
@@ -54,7 +45,7 @@ Si clonaste el repo, el archivo `.mcp.json` ya lo registra para el proyecto: bas
 | `obtener_programa` | Texto del programa del curso. |
 | `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |
 
-`obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y pásalas al servidor como variable de entorno (`claude mcp add --env BC_COOKIES='...' ...` o `"env": {"BC_COOKIES": "..."}` en Claude Desktop). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
+`obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y guárdalas en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en la variable de entorno `BC_COOKIES` si lanzas el servidor a mano). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
 
 ## Correr el scraper
 

@@ -1,8 +1,16 @@
 # buscacursos-uc
 
-Plugin de Claude que agrega el servidor MCP de [buscacursos-dl](https://github.com/eanorambuena/buscacursos-dl): permite preguntarle a Claude por secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.
+Agrega a Claude el servidor MCP de [buscacursos-dl](https://github.com/eanorambuena/buscacursos-dl), para preguntarle por secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.
 
-## Instalar
+Hay dos formas de instalarlo, según dónde uses Claude. Ambas están probadas en Windows, macOS y Linux partiendo de un computador sin Python (CI "Instalación limpia").
+
+## Claude Desktop (chat normal): extensión `.mcpb`
+
+1. Descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases).
+2. Ábrelo con doble clic, o en Claude Desktop ve a **Configuración → Extensiones** y arrástralo ahí.
+3. Pulsa **Instalar**. Claude Desktop descarga Python y las dependencias por su cuenta: no hay que instalar nada más.
+
+## Claude Code y Cowork: plugin
 
 En Claude Code:
 
@@ -13,11 +21,21 @@ En Claude Code:
 
 En Claude Desktop (Cowork): **Agregar → Agregar marketplace** → `eanorambuena/buscacursos-dl`, y luego instala `buscacursos-uc`.
 
-## Requisitos
+El plugin necesita **[uv](https://docs.astral.sh/uv/getting-started/installation/)**, que se instala una sola vez:
 
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)** instalado y en el `PATH`. Es lo único que hay que instalar: `uv` descarga Python 3.10+ y las dependencias la primera vez (unos segundos). No hace falta Python ni `git`.
-- Acceso a internet hacia `github.com`, `pypi.org` y `*.uc.cl`.
-- El servidor corre en tu computador, así que funciona en **Claude Code** y en **Cowork en el escritorio**. En el chat de claude.ai (web y móvil) los plugins no pueden lanzar programas locales; ahí hace falta una versión alojada en internet (conector remoto).
+- **Windows** (PowerShell): `winget install --id=astral-sh.uv -e`, o bien `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`.
+- **macOS / Linux / WSL**: `curl -LsSf https://astral.sh/uv/install.sh | sh`.
+
+Después **cierra y vuelve a abrir Claude** para que vea `uv`. No hace falta Python ni `git`: uv descarga Python 3.10+ y las dependencias la primera vez (unos segundos).
+
+En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si usas Claude Code en WSL, y en Windows si usas Claude Desktop.
+
+## Qué no puede resolver la instalación
+
+- **Internet** hacia `github.com`, `pypi.org` y `*.uc.cl` (la primera vez también hacia los servidores de descarga de Python). Una red que bloquee esos sitios lo impide.
+- **El chat de claude.ai en el navegador o el celular** no puede ejecutar programas en tu computador. Ahí hace falta una versión alojada en internet (conector remoto), ver [docs/MCP.md](../../docs/MCP.md).
+- **Organizaciones (Team/Enterprise)**: un administrador puede bloquear extensiones, conectores o marketplaces propios.
+- **Vacantes por escuela**: necesitan cookies (ver abajo).
 
 ## Herramientas
 
@@ -32,4 +50,4 @@ En Claude Desktop (Cowork): **Agregar → Agregar marketplace** → `eanorambuen
 
 ## Cookies (opcional)
 
-El desglose de vacantes por escuela está detrás de una verificación anti-bots de la UC. Si lo necesitas, abre buscacursos.uc.cl en tu navegador, copia sus cookies y guárdalas en la opción **"Cookies de Buscacursos"** del plugin (Claude Code la pide al instalar; se guarda en el almacén de credenciales). El resto de las herramientas funciona sin cookies.
+El desglose de vacantes por escuela está detrás de una verificación anti-bots de la UC. Si lo necesitas, abre buscacursos.uc.cl en tu navegador, copia sus cookies y guárdalas en la opción **"Cookies de Buscacursos"** (la extensión y el plugin la piden al instalar y la guardan como dato sensible). El resto de las herramientas funciona sin cookies.
