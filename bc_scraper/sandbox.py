@@ -1,4 +1,4 @@
-"""Corre una receta (script .py) con límites: solo red a la UC y escritura en su carpeta.
+"""Corre una receta (script .py) con límites: solo red a la UC y escritura en sus salidas.
 
 Uso interno del servidor MCP (ver `recetas.py`):
     python -I -c "<agrega el paquete al path>; bc_scraper.sandbox.main()" receta.py [args...]
@@ -9,8 +9,9 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
   blanca (_NATIVE_ALLOWED: casi todos los de la biblioteca estándar y las dependencias que
   buscacursos-dl usa), así que no hay ctypes, cffi, tkinter, readline, curses, mmap,
   dbm nativo ni _testinternalcapi;
-- solo se puede escribir en la carpeta de recetas, en la temporal y en el archivo del
-  caché del catálogo; no se pueden leer las carpetas personales del usuario ni, en
+- solo se puede escribir en la carpeta actual (salidas/ dentro de la de recetas: las
+  recetas guardadas y el Python que corre no se tocan), en la temporal y en el archivo
+  del caché del catálogo; no se pueden leer las carpetas personales del usuario ni, en
   Linux, /proc de otros procesos; tampoco se puede cambiar de carpeta (os.chdir), para
   que una ruta relativa no cambie de sentido entre la revisión y el uso.
 - nada que contenga código que corre fuera del sandbox (el paquete y las copias que
@@ -23,8 +24,9 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas): el gc se
-  apaga durante toda la receta (un __del__ que corriera dentro del hook podría subir por
-  f_back, que no tiene evento de auditoría), y signal.signal solo acepta SIG_DFL,
+  apaga durante toda la receta y el hook nunca suelta la última referencia a un objeto
+  de la receta (un __del__ que corriera dentro del hook podría subir por f_back, que no
+  tiene evento de auditoría), y signal.signal solo acepta SIG_DFL,
   SIG_IGN y default_int_handler (un manejador en Python podría interrumpir el hook);
 - sys.remote_exec (3.14) y fcntl.ioctl están bloqueados.
 - conexiones locales solo a sockets TCP que la misma receta dejó escuchando (socketpair
@@ -62,7 +64,6 @@ import sqlite3
 import sys
 import tempfile
 import threading
-import weakref
 from pathlib import Path
 from types import CellType, FunctionType, ModuleType, SimpleNamespace, TracebackType
 from typing import Any, Dict, Iterable, Tuple
@@ -250,6 +251,9 @@ def _make_hook(config: Dict[str, Any]) -> Any:
     readable_roots = writable_roots + _roots(config["read_roots"])
     private_roots = _roots(config["private"])
     protected_roots = _roots(config["protected"])
+    # Una carpeta de escritura dentro de una protegida sigue siendo de escritura (salidas/
+    # dentro de la carpeta de recetas); el resto de la protegida, no.
+    carve_outs = tuple(root for root in writable_roots if _under(root[:-1], protected_roots))
     proxies = frozenset(config["proxies"])
     raw_getaddrinfo = config["getaddrinfo"]  # el de _socket (en C): no pasa por socket.py
     getsockname = config["getsockname"]  # _socket.socket.getsockname: una subclase no lo cambia
@@ -259,20 +263,20 @@ def _make_hook(config: Dict[str, Any]) -> Any:
     namespace = config["namespace"]  # SimpleNamespace (en C): su .name no se puede cambiar
     set_signal = config["signal"]  # el _signal.signal original: solo lo tiene el hook
     default_handler = config["default_handler"]  # signal.default_int_handler (en C: no guarda el frame)
-    modules = config["modules"]  # el sys.modules que usa el import en C
-    weak = config["weakref"]
     here = config["here"]
     str_copy = str.__str__  # una subclase de str como str exacto, sin correr su código
     # IP de los hosts permitidos: el hook resuelve el nombre él mismo, así que solo entran
     # IP reales de *.uc.cl (o del proxy). Nada fuera del hook tiene una referencia a esto.
     allowed_ips = set()
-    listening = []  # sockets de la receta escuchando en la propia máquina (weakref)
+    # Sockets de la receta escuchando en la propia máquina. Referencias fuertes, y nunca se
+    # sacan: si el hook soltara la última (otro hilo soltó la suya), su __del__ correría aquí.
+    listening = []
     inside = config["local"]()  # en este hilo: el hook está corriendo / lo que pidió él mismo
 
     class Denied(Exception):  # aquí dentro: la receta no la alcanza ni la puede cambiar
         pass
 
-    class DeniedImport(Denied):  # sale como ImportError: lo que esperan los import opcionales
+    class DeniedImport(Denied):  # sale como ModuleNotFoundError: lo que esperan los import opcionales
         pass
 
     class DeniedSignal(Denied):  # sale como ValueError: lo que espera asyncio si no hay señales
@@ -321,6 +325,10 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             return None
         deny("usar como ruta algo que no es str ni bytes aquí (pásala como str(ruta))")
 
+    def locked(full: str) -> bool:
+        """Bajo una carpeta protegida: la receta no lo escribe."""
+        return _under(full, protected_roots) and not _under(full, carve_outs)
+
     def check_write(path: Any, creating: bool = False, fd_ok: bool = False, lenient: bool = False) -> None:
         path = plain(path, lenient)
         if path is None:
@@ -334,7 +342,7 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         # sacar a la temporal, cambiarle el código y devolverla. Crearla vacía, sí.
         holds_protected = not creating and any(root.startswith(full.rstrip(os.sep) + os.sep)
                                                for root in protected_roots)
-        if holds_protected or _under(full, protected_roots) or \
+        if holds_protected or locked(full) or \
                 not (_under(full, writable_roots) or full in writable_files):
             deny(f"escribir en {_decode(path)!r}")
 
@@ -395,17 +403,10 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         arma socket.socketpair el par en Windows, y asyncio lo usa)."""
         if not stream(sock):
             return False
-        for ref in tuple(listening):
-            mine = ref()
-            if mine is None:
-                try:
-                    listening.remove(ref)
-                except ValueError:  # otro hilo ya lo sacó
-                    pass
-                continue
+        for mine in tuple(listening):
             try:
                 name = getsockname(mine)
-            except OSError:
+            except OSError:  # cerrado: sigue en la lista, sin descriptor
                 continue
             if type(name) is tuple and len(name) >= 2 and type(name[0]) is str and name[0] == host \
                     and type(name[1]) is int and name[1] == port and stream(mine):
@@ -457,7 +458,7 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         if type(path) is not str and type(path) is not bytes:
             deny("cargar código nativo")
         full = _norm(path)
-        if _under(full, writable_roots) or full in writable_files:
+        if (_under(full, writable_roots) and not locked(full)) or full in writable_files:
             deny(f"cargar código nativo desde {_decode(path)!r}")
 
     def hook(event: str, args: Tuple[Any, ...]) -> None:
@@ -474,7 +475,7 @@ def _make_hook(config: Dict[str, Any]) -> Any:
                 deny("inspeccionar el sandbox")
             check(event, args)
         except DeniedImport as err:
-            message, kind = err.args[0], ImportError
+            message, kind = err.args[0], ModuleNotFoundError
         except DeniedSignal as err:
             message, kind = err.args[0], ValueError
         except Denied as err:
@@ -496,15 +497,12 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         if event.startswith(_BLOCKED_PREFIXES):
             deny(event)
         elif event == "import":
-            native = args[1] if len(args) > 1 else None  # _imp.create_dynamic trae el archivo
-            # Con None en sys.modules, el import da ImportError (lo que espera quien lo
-            # prueba con try/except). Si se quita el None antes de cargarlo, la carga pasa
-            # por create_builtin o create_dynamic, que no lo dejan.
-            halted = native is None and type(args[0]) is str and type(modules) is dict and \
-                args[0] in modules and modules[args[0]] is None
-            if not import_allowed(args[0]) and not halted:
-                deny(f"importar {show(args[0])}")
-            check_native(args[0], native)
+            # Bloqueado sale como ModuleNotFoundError, lo que espera quien lo prueba con
+            # try/except ImportError. No se mira sys.modules: buscar ahí compara con las
+            # claves de la receta (una subclase de str corre su __eq__ dentro del hook).
+            if not import_allowed(args[0]):
+                deny_import(args[0])
+            check_native(args[0], args[1] if len(args) > 1 else None)  # create_dynamic trae el archivo
         elif event == "bc_scraper.create_builtin":
             load_builtin(args)
         elif event == "bc_scraper.signal":
@@ -521,10 +519,7 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             port = loopback(args[1]) if len(args) > 1 else None
             if port is None or port != 0:  # solo un puerto libre de la propia máquina
                 deny("socket.bind")
-            try:
-                listening.append(weak(args[0]))
-            except TypeError:
-                deny("socket.bind")
+            listening.append(args[0])
         elif event == "socket.connect":
             addr = args[1] if len(args) > 1 else None
             port = loopback(addr)
@@ -736,10 +731,15 @@ def _create_builtin(spec: Any) -> Any:
     name = spec.name
     sys.audit("bc_scraper.create_builtin", name, box)
     if box and box[0] is None:
-        raise ImportError(f"Bloqueado en recetas: importar {name!r}.", name=name)
+        raise ModuleNotFoundError(f"Bloqueado en recetas: importar {name!r}.", name=name)
     if not box:
         raise ImportError(f"no se pudo cargar el módulo {name!r}", name=name)
     return box[0]
+
+
+def _python_homes() -> Tuple[str, ...]:
+    """Las carpetas del Python que corre (en un venv, también la del Python de base)."""
+    return tuple({p for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix) if p})
 
 
 def _disable_gc() -> None:
@@ -751,7 +751,8 @@ def _disable_gc() -> None:
     función, antes de su primera línea); desde ahí, con un frame guardado de antes, se llega
     a los frames del hook por f_back, que no tiene evento de auditoría. Sin recolector, los
     ciclos de la receta se liberan recién al terminar el proceso (la recolección final corre
-    desde C, sin el hook en la pila); las recetas son cortas y tienen tiempo límite."""
+    desde C, sin el hook en la pila); las recetas tienen tiempo límite, pero una que haga
+    miles de peticiones acumula memoria (unos 45 MB cada 4000 con requests)."""
     loaded = "gc" in sys.modules
     import gc
     gc.disable()
@@ -819,21 +820,25 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     write_roots: carpetas donde se puede escribir. write_files: rutas sueltas donde
     también se puede (p. ej. el archivo del caché). private: carpetas que no se pueden
     leer, salvo lo que esté dentro de read_roots, write_roots o write_files. protected:
-    carpetas donde nunca se escribe, aunque queden dentro de write_roots.
+    carpetas donde nunca se escribe, aunque queden dentro de write_roots (salvo una de
+    write_roots que esté dentro de ella, como salidas/ en la de recetas). El Python que
+    corre (sys.prefix y sys.base_prefix) siempre queda protegido: lo usa también el
+    servidor, y así sus módulos nativos cargan aunque esté bajo la carpeta temporal.
     """
     def texts(paths: Iterable[Any]) -> Tuple[str, ...]:
         return tuple(os.fsdecode(p) for p in paths if p)
 
     _disable_gc()  # antes de que gc quede bloqueado
     config = {"write_roots": texts(write_roots), "write_files": texts(write_files), "private": texts(private),
-              "read_roots": texts(read_roots), "protected": texts(protected), "proxies": _proxy_hosts(),
+              "read_roots": texts(read_roots), "protected": texts(protected) + texts(_python_homes()),
+              "proxies": _proxy_hosts(),
               "getaddrinfo": _socket.getaddrinfo, "getsockname": _socket.socket.getsockname,
               "getsockopt": _socket.socket.getsockopt,
               "so_type": (_socket.SOL_SOCKET, _socket.SO_TYPE, _socket.SOCK_STREAM),
-              "create_builtin": _imp.create_builtin, "namespace": SimpleNamespace, "modules": sys.modules,
+              "create_builtin": _imp.create_builtin, "namespace": SimpleNamespace,
               "signal": _signal.signal,
               "default_handler": _signal.default_int_handler,
-              "weakref": weakref.ref, "local": threading.local, "here": _make_hook.__code__.co_filename}
+              "local": threading.local, "here": _make_hook.__code__.co_filename}
     hook = _private_globals()["_make_hook"](config)
 
     # subprocess se puede importar (muchas librerías lo hacen), pero su fork_exec no tiene
@@ -903,12 +908,15 @@ def main() -> None:
     package_dir = Path(__file__).resolve().parent.parent
     # Linux: en /proc está el entorno (con sus claves) del servidor que lanzó la receta.
     proc = [Path("/proc")] if os.path.isdir("/proc/self") else []
-    install(write_roots=[Path(script).resolve().parent, os.getcwd(), tempfile.gettempdir()],
+    # La carpeta de recetas se lee pero no se escribe: una receta no cambia las guardadas
+    # (al correrlas por nombre, el usuario aprueba el nombre). Las salidas van a la actual.
+    recipes = Path(script).resolve().parent
+    install(write_roots=[os.getcwd(), tempfile.gettempdir()],
             # el caché del catálogo: la carpeta (solo para crearla: contiene codigo/) y su archivo
             write_files=[cache, cache / "catalogo.jsonl"],
             private=[Path.home(), cache, *proc],
-            protected=[cache / "codigo", package_dir],  # código que corre fuera del sandbox
-            read_roots=[package_dir, sys.prefix, sys.base_prefix, sys.exec_prefix,
+            protected=[cache / "codigo", package_dir, recipes],  # código que corre sin aprobar su texto
+            read_roots=[recipes, package_dir, sys.prefix, sys.base_prefix, sys.exec_prefix,
                         *(p / "self" for p in proc), *(p for p in sys.path if p)])
     sys.argv = [script, *argv]
     runpy.run_path(script, run_name="__main__")

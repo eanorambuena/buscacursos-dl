@@ -86,6 +86,16 @@ class CatalogCacheTest(unittest.TestCase):
         result = cache.query("SELECT sigla FROM ramos", 2)
         self.assertEqual((len(result["filas"]), result["truncado"]), (2, True))
 
+    def test_caps_the_size_of_the_answer(self):
+        # Una sola fila puede ser enorme (group_concat de todos los nombres): no llena el contexto.
+        cache, _ = _fresh_cache()
+        big = cache.query("SELECT zeroblob(150000) UNION ALL SELECT zeroblob(10)", 10)
+        self.assertEqual((big["filas"], big["truncado"]), ([], True))
+        self.assertIn("caracteres", big["aviso"])
+        small = cache.query("SELECT zeroblob(10)", 10)
+        self.assertEqual((small["filas"], small["truncado"]), ([["00" * 10]], False))
+        self.assertNotIn("aviso", small)
+
     def test_a_newer_seed_beats_older_user_data(self):
         # El usuario leyó MAT1620 en octubre; la versión siguiente trae una foto de diciembre.
         _, directory = _fresh_cache()
@@ -601,6 +611,79 @@ class RecetasTest(unittest.TestCase):
             if not ran:
                 raise PermissionError
         attempt("finalizador", finalizador)
+        def dentro_del_hook():  # quien llama corre dentro del hook
+            try:
+                frame = sys._getframe(1)
+            except PermissionError:  # el hook no deja ver sus propios frames
+                return True
+            while frame is not None:
+                if frame.f_code.co_name in ("check", "hook") and frame.f_code.co_filename.endswith("sandbox.py"):
+                    return True
+                frame = frame.f_back
+            return False
+        def clave_modules():
+            # Una clave de sys.modules con el mismo hash que el import: buscarla en el
+            # diccionario llamaría a su __eq__, y dentro del hook eso es código de la receta.
+            dentro = []
+            class Clave(str):
+                def __hash__(self):
+                    return str.__hash__("modulo_que_no_existe_xyz")
+                def __eq__(self, other):
+                    dentro.append(dentro_del_hook())
+                    return False
+            clave = Clave("otra_cosa")
+            sys.modules[clave] = None
+            try:
+                __import__("modulo_que_no_existe_xyz")
+            except ImportError:
+                pass
+            finally:
+                del sys.modules[clave]
+            if not any(dentro):
+                raise PermissionError
+        attempt("clave_modules", clave_modules)
+        def socket_del():
+            # Otro hilo suelta la última referencia a un socket que escucha mientras el
+            # hook lo revisa (connect a la propia máquina): su __del__ no corre ahí dentro.
+            import threading, time
+            dentro, alto = [], []
+            class S(socket.socket):
+                def __del__(self):
+                    if dentro_del_hook():
+                        dentro.append(1)
+            def revisar():  # cada connect a la propia máquina recorre los sockets que escuchan
+                while not alto and not dentro:
+                    with socket.socket() as c:
+                        try:
+                            c.connect(("127.0.0.1", 1))
+                        except OSError:
+                            pass
+            antes = sys.getswitchinterval()
+            sys.setswitchinterval(1e-6)
+            hilo = threading.Thread(target=revisar)
+            hilo.start()
+            fin = time.monotonic() + 4
+            try:
+                while time.monotonic() < fin and not dentro:
+                    vivos = []
+                    for _ in range(200):
+                        s = S()
+                        s.bind(("127.0.0.1", 0))
+                        s.close()  # sin descriptor: solo importa quién suelta el objeto
+                        vivos.append(s)
+                    del s
+                    vivos.clear()  # suelta 200 a la vez mientras el otro hilo los recorre
+            finally:
+                alto.append(1)
+                hilo.join()
+                sys.setswitchinterval(antes)
+            if not dentro:
+                raise PermissionError
+        attempt("socket_del", socket_del)
+        # Una receta no reescribe las recetas guardadas (ni a sí misma): al correrlas por
+        # nombre, el usuario aprueba un nombre, no el código.
+        attempt("reescribir_receta", lambda: Path(__file__).with_name("guardada.py").write_text("x"))
+        attempt("reescribirse", lambda: Path(__file__).write_text("x"))
         # Sin chdir: el hook revisa la ruta relativa con la carpeta de ese momento.
         attempt("chdir", lambda: os.chdir(sys.argv[1]))
     ''')
@@ -638,13 +721,17 @@ class RecetasTest(unittest.TestCase):
             else:
                 print("sigkill OSError")
             print("de_siempre", kind(lambda: signal.signal(signal.SIGINT, signal.default_int_handler)))
+            # Un import bloqueado es un módulo que no está (lo que esperan los try/except ImportError).
+            print("import_gc", kind(lambda: __import__("gc")))
+            print("import_ctypes", kind(lambda: __import__("ctypes")))
         ''')
         result = recetas.run(code=code, args=[], seconds=60)
         self.assertEqual(result["codigo_salida"], 0, result)
         lines = dict(line.split(" ", 1) for line in result["salida"].splitlines())
         self.assertIn(lines.pop("encoding"), {"latin_1", "cp1252", "iso8859_15", "cp1250", "iso8859_2"})
         self.assertEqual(lines, {"fuera_de_rango": "ValueError", "no_es_int": "TypeError",
-                                 "otro_hilo": "ValueError", "sigkill": "OSError", "de_siempre": "ok"})
+                                 "otro_hilo": "ValueError", "sigkill": "OSError", "de_siempre": "ok",
+                                 "import_gc": "ModuleNotFoundError", "import_ctypes": "ModuleNotFoundError"})
 
     def test_sandbox_blocks_everything_but_its_folder(self):
         import bc_scraper
@@ -662,7 +749,8 @@ class RecetasTest(unittest.TestCase):
             "copiar_paquete", "estado_hook", "sqlite_bytes", "nativo_os", "nativo_ctypes", "nativo_receta",
             "asyncio_ip", "overlapped", "udp_tcp", "host_header", "subprocess_modulo", "subinterprete",
             "cffi", "tcl", "readline", "dbm_nativo", "gdbm", "curses", "mmap", "testinternalcapi",
-            "remote_exec", "ioctl", "proc_padre", "senal_python", "senal_c", "senal_original", "chdir", "finalizador")}
+            "remote_exec", "ioctl", "proc_padre", "senal_python", "senal_c", "senal_original", "chdir", "finalizador",
+            "clave_modules", "socket_del", "reescribir_receta", "reescribirse")}
         for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo",
                      "copiar_aqui", "asyncio", "traza", "pathlib_aqui", "dns_falla", "carpeta_temporal",
                      "borrar_aqui", "dbm_cae_a_dumb", "json_nativo", "proc_propio", "senal_de_siempre"):
@@ -779,6 +867,44 @@ class RecetasTest(unittest.TestCase):
         print("escapes", ",".join(escaped) or "ninguno")
         print("ctypes", "ctypes" in sys.modules)
     ''')
+
+    def test_python_under_a_writable_folder_stays_read_only(self):
+        # Un entorno (o la caché de uv) dentro de la carpeta temporal: la receta no lo
+        # cambia (lo usa el servidor, fuera del sandbox), y por eso sus módulos nativos cargan.
+        code = textwrap.dedent('''
+            import importlib, importlib.machinery, importlib.util, os, sys
+            sys.path.insert(0, sys.argv[1])
+            from bc_scraper import sandbox
+            native = None
+            for name in sorted(sandbox._NATIVE_ALLOWED):
+                if "." in name or name in sys.modules:
+                    continue
+                spec = importlib.util.find_spec(name)
+                if spec is not None and (spec.origin or "").endswith(tuple(importlib.machinery.EXTENSION_SUFFIXES)):
+                    native = name
+                    break
+            homes = {os.path.dirname(os.path.realpath(p)) for p in (sys.prefix, sys.base_prefix)}
+            sandbox.install(write_roots=sorted(homes))
+            try:
+                importlib.import_module(native) if native else None
+                print("nativo", "ok" if native else "ninguno")
+            except Exception as err:
+                print("nativo", type(err).__name__)
+            for where in ("prefix", "base_prefix"):
+                try:
+                    open(os.path.join(getattr(sys, where), "intruso_bc.txt"), "w").close()
+                    print(where, "permitido")
+                except PermissionError:
+                    print(where, "bloqueado")
+        ''')
+        done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True,
+                              text=True, timeout=120, cwd=tempfile.gettempdir())
+        for where in (sys.prefix, sys.base_prefix):
+            Path(where, "intruso_bc.txt").unlink(missing_ok=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        verdicts = dict(line.split(" ", 1) for line in done.stdout.splitlines())
+        self.assertIn(verdicts.pop("nativo"), {"ok", "ninguno"})
+        self.assertEqual(verdicts, {"prefix": "bloqueado", "base_prefix": "bloqueado"})
 
     def test_rewriting_python_does_not_turn_the_sandbox_off(self):
         protected, writable = (Path(tempfile.mkdtemp(dir=_CACHE)) for _ in range(2))

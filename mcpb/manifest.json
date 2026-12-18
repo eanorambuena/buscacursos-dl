@@ -36,7 +36,7 @@
     {"name": "actualizar_catalogo", "description": "Refresca el caché local con Catálogo UC, entero o por prefijo, y dice cuánto tardará."},
     {"name": "listar_recetas", "description": "Scripts guardados que responden preguntas que ninguna herramienta cubre."},
     {"name": "guardar_receta", "description": "Guarda una receta: un script en Python que usa buscacursos-dl."},
-    {"name": "ejecutar_receta", "description": "Corre una receta con límites (solo sitios de la UC, escribe solo en su carpeta). Es una barrera contra descuidos, no un aislamiento: revisa el script antes de aceptar."},
+    {"name": "ejecutar_receta", "description": "Corre una receta con límites (solo sitios de la UC, escribe solo en su carpeta de salidas). Es una barrera contra descuidos, no un aislamiento: revisa el script antes de aceptar."},
     {"name": "actualizar_extension", "description": "Revisa el repositorio y descarga la versión nueva de la extensión, si la hay."},
     {"name": "obtener_programa", "description": "Programa oficial del ramo."},
     {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa (requiere cookies)."}

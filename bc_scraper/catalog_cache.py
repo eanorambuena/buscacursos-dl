@@ -48,6 +48,7 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
+_MAX_CHARS = 200_000  # tope de una respuesta de query (cabe en el contexto del modelo)
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
@@ -118,6 +119,13 @@ def seed_records() -> Iterable[Dict[str, Any]]:
     with seed.open("rb") as raw, gzip.open(raw, "rt", encoding="utf-8") as lines:
         for line in lines:
             yield json.loads(line)
+
+
+def _json_size(value: Any) -> int:
+    """Lo que ocupa un valor en la respuesta, sin armarla (un BLOB va en hex: el doble)."""
+    if isinstance(value, bytes):
+        return 2 * len(value)
+    return len(value) if isinstance(value, str) else 20
 
 
 def _json_value(value: Any) -> Any:
@@ -312,5 +320,12 @@ class CatalogCache:
                 cur.close()
             finally:
                 self._read_only = False
-        return {"columnas": columns, "filas": [[_json_value(v) for v in r] for r in rows[:max_rows]],
-                "truncado": len(rows) > max_rows}
+        out, size = [], 0
+        for row in rows[:max_rows]:
+            size += sum(_json_size(v) for v in row)
+            if size > _MAX_CHARS:  # p. ej. un group_concat de todo el catálogo: no llena el contexto
+                return {"columnas": columns, "filas": out, "truncado": True,
+                        "aviso": f"La respuesta pasaba de {_MAX_CHARS // 1000} mil caracteres y se cortó: "
+                                 "pide menos columnas o filas, o acorta los textos con substr()."}
+            out.append([_json_value(v) for v in row])
+        return {"columnas": columns, "filas": out, "truncado": len(rows) > max_rows}
