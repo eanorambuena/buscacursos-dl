@@ -334,7 +334,8 @@ class CatalogCache:
                 cur = self._db.execute(sql, tuple(params))
                 try:
                     columns = [d[0] for d in cur.description or ()]
-                    # De a una fila: lo que pasa del tope no se calcula ni queda en memoria.
+                    # De a una fila: lo que pasa del tope no se calcula ni queda en memoria
+                    # (la fila que lo pasa sí se lee entera: _MAX_TEXT es por valor).
                     for row in iter(cur.fetchone, None):
                         if len(out) == max_rows:
                             truncated = True

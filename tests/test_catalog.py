@@ -919,6 +919,8 @@ class RecetasTest(unittest.TestCase):
             # trae pydantic_core), buscado en disco sin importarlo antes del sandbox.
             native = None
             for name in sorted(sandbox._NATIVE_ALLOWED):
+                if name in sys.modules:  # ya cargado (p. ej. _asyncio en Windows): no prueba nada
+                    continue
                 for entry in sys.path:
                     entry = os.path.realpath(entry or ".")
                     if not any(entry == h or entry.startswith(h + os.sep) for h in homes):
@@ -1004,6 +1006,16 @@ class RecetasTest(unittest.TestCase):
         before = set(recetas.directory().glob(".suelta-*"))
         with self.assertRaises(ValueError):
             recetas.run(code="print(1)", seconds="x")
+        self.assertEqual(set(recetas.directory().glob(".suelta-*")), before)
+
+    def test_a_failed_launch_or_move_leaves_no_loose_script_behind(self):
+        before = set(recetas.directory().glob(".suelta-*"))
+        with mock.patch.object(recetas.subprocess, "run", side_effect=OSError("sin procesos")):
+            with self.assertRaises(OSError):
+                recetas.run(code="print('lanzada')")
+        self.assertIn("lanzada", (recetas.directory() / f"{recetas.SCRATCH}.py").read_text())
+        with mock.patch.object(recetas.os, "replace", side_effect=OSError("ocupado")):
+            self.assertEqual(recetas.run(code="print(2)")["salida"].strip(), "2")
         self.assertEqual(set(recetas.directory().glob(".suelta-*")), before)
 
     def test_save_list_and_run_by_name(self):

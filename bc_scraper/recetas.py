@@ -158,8 +158,11 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
         if code is not None:
             try:
                 os.replace(script, directory() / f"{SCRATCH}.py")
-            except OSError:
-                pass
+            except OSError:  # _ultima.py ocupada (Windows): al menos no queda el archivo suelto
+                try:
+                    script.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def cache_stamp() -> Optional[tuple]:
