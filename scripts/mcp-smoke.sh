@@ -15,7 +15,10 @@ read_id() { # espera la respuesta con ese id (la primera ejecución instala todo
   done
   return 1
 }
-fail() { echo "FALLA: $1"; echo "--- stderr del servidor (últimas líneas) ---"; tail -n 15 "$LOG"; exit 1; }
+fail() {
+  echo "FALLA: $1"; echo "--- stderr del servidor (últimas líneas) ---"; tail -n 15 "$LOG"
+  [[ -n ${SRV_PID:-} ]] && kill "$SRV_PID" 2>/dev/null; exit 1
+}
 
 start=$SECONDS
 send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'
@@ -48,6 +51,9 @@ cat=$(read_id 5) || fail "sin respuesta a buscar_en_catalogo"
 [[ $cat =~ \\\"total\\\":\ [1-9] ]] || fail "buscar_en_catalogo con tildes falló: ${cat:0:300}"
 echo "OK  buscar_en_catalogo('programación avanzada') con tildes"
 
+pid=$SRV_PID
 exec {SRV[1]}>&-   # cerrar stdin: el servidor debe terminar limpio
-wait "$SRV_PID" 2>/dev/null
+wait "$pid"; rc=$?
+(( rc == 0 )) || fail "el servidor terminó con código $rc al cerrar stdin"
+grep -iE "cpython|installed" "$LOG" | sed 's/^/uv: /'   # qué Python y paquetes instaló uv
 echo "LISTO: el servidor MCP funciona en esta máquina"

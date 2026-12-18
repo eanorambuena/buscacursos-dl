@@ -31,6 +31,9 @@
       "codeload.github.com",
       "pypi.org",
       "files.pythonhosted.org",
+      "releases.astral.sh",
+      "release-assets.githubusercontent.com",
+      "objects.githubusercontent.com",
       "buscacursos.uc.cl",
       "catalogo.uc.cl"
     ]

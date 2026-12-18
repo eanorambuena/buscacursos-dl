@@ -2,10 +2,13 @@
 
 Copia el manifiesto, el punto de entrada y el paquete bc_scraper, y escribe un
 pyproject.toml mínimo con las mismas dependencias del proyecto, para que el
-runtime uv de Claude Desktop instale solo eso (sin construir el paquete).
+runtime uv de Claude Desktop instale solo eso (sin construir el paquete), y su
+uv.lock, para que todas las instalaciones de una versión usen las mismas
+dependencias. Requiere `uv` en el PATH.
 """
 import json
 import shutil
+import subprocess
 import sys
 import tomllib  # Python 3.11+ (solo para armar el paquete, no en runtime)
 from pathlib import Path
@@ -35,6 +38,7 @@ def main() -> None:
         "[tool.uv]\npackage = false\n",
         encoding="utf-8", newline="\n",
     )
+    subprocess.run(["uv", "lock", "--directory", str(OUT)], check=True)
     print(OUT)
 
 

@@ -2,13 +2,13 @@
 
 Agrega a Claude el servidor MCP de [buscacursos-dl](https://github.com/eanorambuena/buscacursos-dl), para preguntarle por secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.
 
-Hay dos formas de instalarlo, según dónde uses Claude. Ambas están probadas en Windows, macOS y Linux partiendo de un computador sin Python (CI "Instalación limpia").
+Hay dos formas de instalarlo, según dónde uses Claude. La CI "Instalación limpia" ejecuta los comandos de ambas en Windows, macOS y Linux partiendo de un computador sin Python ni caché de uv; la extensión `.mcpb` todavía no se ha probado dentro de la app Claude Desktop.
 
 ## Claude Desktop (chat normal): extensión `.mcpb`
 
-1. Descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases).
+1. Descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) (aparece desde la versión `v0.2.0`).
 2. Ábrelo con doble clic, o en Claude Desktop ve a **Configuración → Extensiones** y arrástralo ahí.
-3. Pulsa **Instalar**. Claude Desktop descarga Python y las dependencias por su cuenta: no hay que instalar nada más.
+3. Pulsa **Instalar**. Según la especificación MCPB, Claude Desktop descarga Python y las dependencias por su cuenta: no hay que instalar nada más. Necesita una versión de Claude Desktop que soporte extensiones de tipo `uv` (manifest 0.4); si la tuya no la acepta, actualízala o usa el plugin.
 
 ## Claude Code y Cowork: plugin
 
@@ -26,7 +26,13 @@ El plugin necesita **[uv](https://docs.astral.sh/uv/getting-started/installation
 - **Windows** (PowerShell): `winget install --id=astral-sh.uv -e`, o bien `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`.
 - **macOS / Linux / WSL**: `curl -LsSf https://astral.sh/uv/install.sh | sh`.
 
-Después **cierra y vuelve a abrir Claude** para que vea `uv`. No hace falta Python ni `git`: uv descarga Python 3.10+ y las dependencias la primera vez (unos segundos).
+Después **cierra Claude por completo y vuelve a abrirlo** para que vea `uv`. En Windows, si usas Claude Code en una terminal, abre **una terminal nueva**: la que ya estaba abierta no ve el `PATH` actualizado.
+
+No hace falta Python ni `git`. La primera vez uv descarga Python y las dependencias (unos 40 MB): puede tardar uno o dos minutos. Si el servidor no alcanza a iniciar, en Claude Code usa `/mcp` → **Reconnect**, o déjalo listo de antemano con:
+
+```
+uvx --from https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip buscacursos-mcp --help
+```
 
 En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si usas Claude Code en WSL, y en Windows si usas Claude Desktop.
 

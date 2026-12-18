@@ -6,6 +6,8 @@
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -199,6 +201,13 @@ class McpServerTest(unittest.TestCase):
         self.assertTrue(mcp_server._CATALOG["raise-on-challenge"])
         self.assertTrue(mcp_server._LIVE["raise-on-challenge"])
 
+    def test_challenge_error_points_to_the_plugin_setting(self):
+        # Quien instaló el plugin o la extensión no maneja variables de entorno.
+        def blocked(cfg):
+            raise request.BotChallengeError("x")
+        with self.assertRaisesRegex(ToolError, "Cookies de Buscacursos"):
+            mcp_server._scrape(blocked, {})
+
     def test_program_is_plain_text(self):
         with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
             self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")
@@ -264,6 +273,25 @@ class DistributionTest(unittest.TestCase):
                     self._json("mcpb/manifest.json")["user_config"]["bc_cookies"]):
             self.assertTrue(opt["sensitive"])
             self.assertEqual(opt["default"], "")  # sin default, Cowork ignora la variable
+
+    def test_plugin_declares_the_hosts_uv_downloads_python_from(self):
+        hosts = set(self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["network"]["hosts"])
+        self.assertLessEqual({"releases.astral.sh", "release-assets.githubusercontent.com",
+                              "objects.githubusercontent.com"}, hosts)
+
+    def test_github_archive_skips_scrape_logs_but_keeps_the_server(self):
+        # El plugin baja el zip de GitHub en cada instalación: sin los ~50 MB de logs.
+        if shutil.which("git") is None or not (self.ROOT / ".git").exists():
+            self.skipTest("sin git")
+        def ignored(path):
+            out = subprocess.run(["git", "check-attr", "export-ignore", "--", path], cwd=self.ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+            return out.strip().endswith(": set")
+        for big in ("checkpoint.catalogo.stdout.txt", "checkpoint.catalogo.stderr.txt",
+                    "siglascatalogo.stdout.txt", "siglascatalogo.stderr.txt"):
+            self.assertTrue(ignored(big), big)
+        for needed in ("pyproject.toml", "bc_scraper/mcp_server.py", "LICENSE"):
+            self.assertFalse(ignored(needed), needed)
 
 
 if __name__ == "__main__":

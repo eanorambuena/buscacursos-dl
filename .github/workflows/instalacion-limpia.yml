@@ -1,17 +1,22 @@
-# Al empujar un tag vX.Y.Z, si todo pasa, publica buscacursos-uc.mcpb en Releases.
+# Al empujar un tag vX.Y.Z, si todo pasa, publica en Releases el mismo
+# buscacursos-uc.mcpb que se probó en Windows. Corre también cada semana, para
+# detectar si una versión nueva de una dependencia rompe la instalación.
 #
 # Instala el servidor MCP como lo haría alguien en su computador, solo con uv:
-# sin el Python del runner (UV_PYTHON_PREFERENCE=only-managed) y sin clonar nada
-# para el plugin. Cubre las dos formas de distribución:
+# sin el Python del runner (UV_PYTHON_PREFERENCE=only-managed), con la caché de
+# uv y los Pythons de uv vacíos en cada prueba, y sin clonar nada para el plugin.
+# Cubre las dos formas de distribución:
 #   - plugin de Claude (Claude Code / Cowork): uvx --from <zip de GitHub>
 #   - extensión .mcpb (Claude Desktop): uv run --directory <extensión> server.py
 name: Instalación limpia
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
     tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "17 9 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -25,6 +30,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -54,7 +60,12 @@ jobs:
       - name: Pruebas sin red
         run: uv run --python 3.12 python -m unittest discover tests
 
+      # Cada prueba de instalación parte con la caché de uv y sus Pythons vacíos,
+      # como un computador nuevo: no reutiliza lo que bajaron los pasos anteriores.
       - name: Plugin de Claude (uvx desde el zip de GitHub)
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/limpio-plugin/cache
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-plugin/python
         run: scripts/mcp-smoke.sh uvx --from "$SOURCE_ZIP" buscacursos-mcp
 
       - name: Armar la extensión .mcpb
@@ -62,12 +73,13 @@ jobs:
           uv run --python 3.12 python scripts/build_mcpb.py
           npx -y @anthropic-ai/mcpb@2 validate build/mcpb/manifest.json
           npx -y @anthropic-ai/mcpb@2 pack build/mcpb build/buscacursos-uc.mcpb
+          uv run --no-project --python 3.12 python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" build/buscacursos-uc.mcpb "$RUNNER_TEMP/buscacursos-uc"
 
       - name: Extensión .mcpb (como la ejecuta Claude Desktop)
-        run: |
-          ext="$RUNNER_TEMP/buscacursos-uc"
-          uv run --no-project --python 3.12 python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" build/buscacursos-uc.mcpb "$ext"
-          scripts/mcp-smoke.sh uv run --directory "$ext" server.py
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/limpio-mcpb/cache
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-mcpb/python
+        run: scripts/mcp-smoke.sh uv run --directory "$RUNNER_TEMP/buscacursos-uc" server.py
 
       - name: Publicar la extensión como artefacto
         if: runner.os == 'Windows'
@@ -84,16 +96,15 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Instalar uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Armar la extensión .mcpb
+      - name: Comprobar que el tag coincide con la versión
         run: |
           test "$GITHUB_REF_NAME" = "v$(jq -r .version mcpb/manifest.json)" \
             || { echo "El tag $GITHUB_REF_NAME no coincide con la versión de mcpb/manifest.json"; exit 1; }
-          uv run --python 3.12 python scripts/build_mcpb.py
-          npx -y @anthropic-ai/mcpb@2 pack build/mcpb build/buscacursos-uc.mcpb
+      - name: Bajar la extensión validada y probada en Windows
+        uses: actions/download-artifact@v4
+        with:
+          name: buscacursos-uc.mcpb
+          path: build
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,3 @@
+# Logs de scraping antiguos: fuera de los zips de GitHub que baja el plugin (uvx --from …/archive/….zip).
+/checkpoint.catalogo.*.txt export-ignore
+/siglascatalogo.*.txt export-ignore

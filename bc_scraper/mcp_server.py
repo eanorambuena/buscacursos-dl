@@ -76,8 +76,9 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any) -> T:
     except BotChallengeError as err:
         raise ToolError(
             "La UC bloqueó la consulta con su verificación anti-bots. Abre buscacursos.uc.cl "
-            "en un navegador, copia sus cookies y reinicia el servidor con la variable de "
-            f"entorno BC_COOKIES. Detalle: {err}"
+            "en un navegador, copia sus cookies y pégalas en la opción «Cookies de Buscacursos» "
+            "del plugin o la extensión (o en la variable de entorno BC_COOKIES) y reinicia "
+            f"el servidor. Detalle: {err}"
         ) from err
     except Exception as err:
         # `cfg` no se registra: contiene las cookies del usuario.
@@ -226,7 +227,7 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
     """Desglose de vacantes de una sección (por escuela / programa / tipo de alumno).
 
     Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele
-    exigir cookies de navegador (variable BC_COOKIES).
+    exigir cookies de navegador (opción «Cookies de Buscacursos» o variable BC_COOKIES).
     """
     nrc = _code(nrc, "nrc", _NRC, "10026")
     periodo = _period(periodo)
