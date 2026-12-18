@@ -92,7 +92,7 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 36 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 39 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 
@@ -105,7 +105,7 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 | GitHub Actions `windows-latest`, uv con el instalador oficial, `UV_PYTHON_PREFERENCE=only-managed` y caché de uv y Pythons vacíos en cada paso | OK (uv bajó su Python por defecto) | OK |
 | GitHub Actions `ubuntu-latest` y `macos-latest`, igual | OK | OK |
 
-Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (de 12 MB a menos de 200 kB). La extensión `.mcpb` lleva un `uv.lock` generado al armarla, así que fija las versiones de las dependencias; el plugin, en cambio, sigue `main` (ver paso siguiente 5). La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. Que Claude Desktop ponga uv para las extensiones de tipo `uv` (manifest 0.4) lo dice la especificación MCPB; aquí se probó el mismo comando, no la app.
+Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (de 12 MB a menos de 200 kB). La extensión `.mcpb` lleva un `uv.lock` generado al armarla, y un `.python-version` (3.12), así que fija las versiones de las dependencias y de Python (si no, uv tomaría el Python más nuevo, para el que quizá no hay wheels de `pywin32`), y sus archivos van con LF aunque se arme en Windows; el plugin, en cambio, sigue `main` (ver paso siguiente 5). La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. Que Claude Desktop ponga uv para las extensiones de tipo `uv` (manifest 0.4) lo dice la especificación MCPB; aquí se probó el mismo comando, no la app.
 
 ## 6. Pasos siguientes (en orden de valor/esfuerzo)
 

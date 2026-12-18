@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import importlib.util
 import json
 import re
 import shutil
@@ -301,6 +302,28 @@ class DistributionTest(unittest.TestCase):
             self.assertTrue(ignored(big), big)
         for needed in ("pyproject.toml", "bc_scraper/mcp_server.py", "LICENSE"):
             self.assertFalse(ignored(needed), needed)
+
+    def test_mcpb_pins_a_python_its_lock_has_wheels_for(self):
+        # Sin .python-version, uv elige el CPython más nuevo y el uv.lock publicado (pywin32 solo trae
+        # wheels) dejaría de instalarse en Windows cuando salga una versión nueva de Python.
+        spec = importlib.util.spec_from_file_location("build_mcpb", self.ROOT / "scripts" / "build_mcpb.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        self.assertIn(".python-version", build.FILES)
+        pinned = (self.ROOT / "mcpb" / ".python-version").read_text(encoding="utf-8").strip()
+        self.assertRegex(pinned, r"^3\.1[0-3]$")  # versiones con wheels de todas las dependencias
+        floor = re.search(r'requires-python = ">=3\.(\d+)"', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(int(pinned.split(".")[1]), int(floor[1]))
+
+    def test_mcpb_files_use_lf_even_when_built_on_windows(self):
+        # El .mcpb del release se arma en el runner de Windows y se publica para todos los sistemas.
+        if shutil.which("git") is None or not (self.ROOT / ".git").exists():
+            self.skipTest("sin git")
+        for path in ("mcpb/server.py", "mcpb/manifest.json", "mcpb/.python-version",
+                     "bc_scraper/mcp_server.py", "LICENSE", "scripts/mcp-smoke.sh"):
+            out = subprocess.run(["git", "check-attr", "eol", "--", path], cwd=self.ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertTrue(out.strip().endswith(": lf"), out)
 
 
 if __name__ == "__main__":

@@ -55,5 +55,5 @@ pid=$SRV_PID
 exec {SRV[1]}>&-   # cerrar stdin: el servidor debe terminar limpio
 wait "$pid"; rc=$?
 (( rc == 0 )) || fail "el servidor terminó con código $rc al cerrar stdin"
-grep -iE "cpython|installed" "$LOG" | sed 's/^/uv: /'   # qué Python y paquetes instaló uv
+grep -E "^ *(Installed [0-9]+ package|Using CPython|Installed Python)" "$LOG" | sed 's/^/uv: /'   # qué Python y paquetes instaló uv
 echo "LISTO: el servidor MCP funciona en esta máquina"
