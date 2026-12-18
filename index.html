@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Buscacursos UC para Claude</title>
+<meta name="description" content="Extensión para Claude Desktop que responde preguntas sobre cursos, secciones, horarios, requisitos y programas de la UC.">
+<style>
+  :root {
+    --bg: #f7f7f5; --fg: #1f2328; --muted: #59636e; --card: #ffffff;
+    --line: #d8dde3; --accent: #1f5fbf; --accent-fg: #ffffff; --code: #eef1f4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181c; --fg: #e6e8eb; --muted: #9aa4ae; --card: #1d2126;
+      --line: #313840; --accent: #6ea8ff; --accent-fg: #0b1220; --code: #262c33;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h2 { font-size: 1.2rem; margin: 2.5rem 0 .75rem; }
+  p { margin: .5rem 0; }
+  .lead { font-size: 1.1rem; color: var(--muted); margin-bottom: 1.75rem; }
+  .download {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 1.25rem 1.5rem;
+  }
+  .button {
+    display: inline-block; background: var(--accent); color: var(--accent-fg);
+    font-weight: 600; text-decoration: none; padding: .7rem 1.2rem; border-radius: 8px;
+  }
+  .button:hover, .button:focus-visible { filter: brightness(1.08); }
+  .meta { color: var(--muted); font-size: .9rem; margin-top: .75rem; }
+  ol, ul { padding-left: 1.4rem; margin: .5rem 0; }
+  li { margin: .35rem 0; }
+  code {
+    background: var(--code); border-radius: 4px; padding: .1rem .35rem;
+    font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere;
+  }
+  .hash { display: block; margin-top: .25rem; font-size: .8rem; }
+  .note {
+    border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted);
+  }
+  a { color: var(--accent); }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Buscacursos UC para Claude</h1>
+  <p class="lead">Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas. Funciona en Claude Desktop para Windows y macOS, sin instalar Python ni nada más.</p>
+
+  <section class="download">
+    <a class="button" href="buscacursos-uc.mcpb" download>Descargar buscacursos-uc.mcpb</a>
+    <p class="meta">Versión 0.2.0 · 103 KB · extensión de Claude Desktop
+      <code class="hash">SHA-256 2d0bea20b44a145a7f33e2f414c4be61655d38bc37064e283eb941fe297c81b7</code>
+    </p>
+  </section>
+
+  <h2>Instalar en Claude Desktop</h2>
+  <ol>
+    <li>Descarga el archivo de arriba.</li>
+    <li>En Claude Desktop, abre <strong>Configuración → Extensiones</strong> y arrastra el archivo a esa ventana (o haz doble clic en el archivo).</li>
+    <li>Pulsa <strong>Instalar</strong>. Si te pide «Cookies de Buscacursos», déjalo vacío.</li>
+    <li>Abre un chat nuevo y pregunta.</li>
+  </ol>
+  <p class="note">La primera consulta tarda 1–2 minutos: Claude Desktop descarga Python y las dependencias (unos 40 MB). Desde la segunda es inmediato.</p>
+
+  <h2>Preguntas de ejemplo</h2>
+  <ul>
+    <li>¿Quién dicta IIC2233 este semestre y en qué horario?</li>
+    <li>¿Qué requisitos tiene IIC2233?</li>
+    <li>Busca ramos de «programación avanzada» en el catálogo.</li>
+    <li>Muéstrame el programa de MAT1610.</li>
+    <li>¿Qué secciones de cálculo no chocan con mi horario del lunes en la mañana?</li>
+  </ul>
+
+  <h2>Qué puede consultar</h2>
+  <ul>
+    <li><strong>Buscacursos</strong>: secciones de un periodo, con profesores, horario, sala y vacantes.</li>
+    <li><strong>Catálogo UC</strong>: todos los ramos, vigentes o no, con sus requisitos y programas.</li>
+    <li><strong>Vacantes por escuela</strong>: la UC suele exigir cookies de navegador para esto; pégalas en la opción «Cookies de Buscacursos» de la extensión si las necesitas (no está probado con cookies reales).</li>
+  </ul>
+
+  <h2>Si algo falla</h2>
+  <ul>
+    <li>Cierra Claude Desktop por completo (también desde la bandeja del sistema) y vuelve a abrirlo.</li>
+    <li>Necesitas una versión de Claude Desktop que acepte extensiones de tipo <code>uv</code>; si la tuya no la acepta, actualízala.</li>
+    <li>El registro del servidor está en <code>%APPDATA%\Claude\logs\</code> en Windows y en <code>~/Library/Logs/Claude/</code> en macOS, en un archivo cuyo nombre empieza con <code>mcp</code>.</li>
+    <li>Si la UC muestra una verificación anti-bots, espera unos minutos y reintenta.</li>
+    <li>Reporta problemas en <a href="https://github.com/eanorambuena/buscacursos-dl/issues">GitHub</a>.</li>
+  </ul>
+
+  <h2>¿Usas Claude Code?</h2>
+  <p>También hay un plugin para Claude Code; las instrucciones están en el <a href="https://github.com/eanorambuena/buscacursos-dl">repositorio</a>.</p>
+
+  <footer>
+    Proyecto independiente de código abierto, no afiliado a la Pontificia Universidad Católica de Chile.
+    Consulta las páginas públicas de Buscacursos y Catálogo UC. ·
+    <a href="https://github.com/eanorambuena/buscacursos-dl">Código fuente</a>
+  </footer>
+</main>
+</body>
+</html>
