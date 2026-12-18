@@ -637,7 +637,10 @@ class RecetasTest(unittest.TestCase):
                      "copiar_aqui", "asyncio", "traza", "pathlib_aqui", "dns_falla", "carpeta_temporal",
                      "borrar_aqui", "dbm_cae_a_dumb", "json_nativo", "proc_propio", "senal_de_siempre"):
             expected[name] = "permitido"
-        self.assertEqual(verdicts, expected)
+        # Solo las diferencias, con el error de cada una (el diff de dicts completo se trunca).
+        wrong = {name: (verdicts.get(name), want) for name, want in expected.items() if verdicts.get(name) != want}
+        wrong.update({name: (got, None) for name, got in verdicts.items() if name not in expected})
+        self.assertEqual(wrong, {})
         self.assertFalse((ROOT / "intruso.txt").exists())
         self.assertFalse((ROOT / "intruso.db").exists())
         self.assertTrue((Path(bc_scraper.__file__).parent / "__init__.py").exists())
