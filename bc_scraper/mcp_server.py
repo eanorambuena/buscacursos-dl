@@ -247,7 +247,11 @@ def main(argv: Optional[List[str]] = None) -> None:
                         help="Host público aceptado (p. ej. mcp.midominio.cl); repetible")
     args = parser.parse_args(argv)
 
-    # stdout es el canal del protocolo en stdio: todo log va a stderr.
+    # stdout es el canal del protocolo en stdio: todo log va a stderr. En Windows
+    # stderr usa la página de códigos local (cp1252): un carácter que no quepa no
+    # debe convertirse en un error de logging.
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(errors="backslashreplace")
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 

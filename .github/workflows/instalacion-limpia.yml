@@ -1,0 +1,70 @@
+# Instala el servidor MCP como lo haría alguien en su computador, solo con uv:
+# sin el Python del runner (UV_PYTHON_PREFERENCE=only-managed) y sin clonar nada
+# para el plugin. Cubre las dos formas de distribución:
+#   - plugin de Claude (Claude Code / Cowork): uvx --from <zip de GitHub>
+#   - extensión .mcpb (Claude Desktop): uv run --directory <extensión> server.py
+name: Instalación limpia
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SOURCE_ZIP: https://github.com/${{ github.repository }}/archive/${{ github.event.pull_request.head.sha || github.sha }}.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar uv con el instalador oficial (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+          "$HOME\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Instalar uv con el instalador oficial (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Pruebas sin red
+        run: uv run --python 3.12 python -m unittest discover tests
+
+      - name: Plugin de Claude (uvx desde el zip de GitHub)
+        run: scripts/mcp-smoke.sh uvx --from "$SOURCE_ZIP" buscacursos-mcp
+
+      - name: Armar la extensión .mcpb
+        run: |
+          uv run --python 3.12 python scripts/build_mcpb.py
+          npx -y @anthropic-ai/mcpb@2 validate build/mcpb/manifest.json
+          npx -y @anthropic-ai/mcpb@2 pack build/mcpb build/buscacursos-uc.mcpb
+
+      - name: Extensión .mcpb (como la ejecuta Claude Desktop)
+        run: |
+          ext="$RUNNER_TEMP/buscacursos-uc"
+          uv run --no-project --python 3.12 python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" build/buscacursos-uc.mcpb "$ext"
+          scripts/mcp-smoke.sh uv run --directory "$ext" server.py
+
+      - name: Publicar la extensión como artefacto
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: buscacursos-uc.mcpb
+          path: build/buscacursos-uc.mcpb

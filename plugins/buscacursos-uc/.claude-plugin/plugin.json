@@ -1,0 +1,38 @@
+{
+  "name": "buscacursos-uc",
+  "version": "0.2.0",
+  "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la Pontificia Universidad Católica de Chile.",
+  "author": {
+    "name": "eanorambuena",
+    "url": "https://github.com/eanorambuena"
+  },
+  "repository": "https://github.com/eanorambuena/buscacursos-dl",
+  "license": "MIT",
+  "keywords": [
+    "uc",
+    "buscacursos",
+    "catalogo",
+    "cursos",
+    "horarios",
+    "mcp"
+  ],
+  "userConfig": {
+    "bc_cookies": {
+      "type": "string",
+      "title": "Cookies de Buscacursos (opcional)",
+      "description": "Solo para consultar vacantes por escuela: cookies de un navegador que abrió buscacursos.uc.cl y pasó su verificación anti-bots. Déjalo vacío para usar el resto de las herramientas.",
+      "sensitive": true,
+      "default": ""
+    }
+  },
+  "network": {
+    "hosts": [
+      "github.com",
+      "codeload.github.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "buscacursos.uc.cl",
+      "catalogo.uc.cl"
+    ]
+  }
+}

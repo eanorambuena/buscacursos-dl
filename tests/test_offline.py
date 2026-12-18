@@ -3,7 +3,11 @@
     python -m unittest discover tests
 """
 
+import asyncio
+import json
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from bc_scraper import mcp_server
@@ -226,6 +230,40 @@ class McpServerTest(unittest.TestCase):
             self.assertEqual(mcp_server._current_period(), "2026-2")
         with mock.patch.object(mcp_server, "bc_periods", return_value=[]), self.assertRaises(ToolError):
             mcp_server._current_period()
+
+
+class DistributionTest(unittest.TestCase):
+    """El plugin de Claude, la extensión .mcpb y el servidor deben decir lo mismo."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def _json(self, rel):
+        return json.loads((self.ROOT / rel).read_text(encoding="utf-8"))
+
+    def test_versions_match_pyproject(self):
+        version = re.search(r'^version = "(.+)"', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+        self.assertEqual(self._json("mcpb/manifest.json")["version"], version)
+        self.assertEqual(self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["version"], version)
+
+    def test_mcpb_lists_exactly_the_server_tools(self):
+        served = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
+        listed = {t["name"] for t in self._json("mcpb/manifest.json")["tools"]}
+        self.assertEqual(listed, served)
+
+    def test_plugin_runs_from_github_archive_without_git(self):
+        spec = self._json("plugins/buscacursos-uc/.mcp.json")["mcpServers"]["buscacursos"]
+        self.assertEqual(spec["command"], "uvx")
+        source = spec["args"][spec["args"].index("--from") + 1]
+        # Un zip de GitHub no necesita git en el computador del usuario (git+https sí).
+        self.assertRegex(source, r"^https://github\.com/eanorambuena/buscacursos-dl/archive/.+\.zip$")
+        self.assertEqual(spec["args"][-1], "buscacursos-mcp")
+        self.assertEqual(spec["env"]["BC_COOKIES"], "${user_config.bc_cookies}")
+
+    def test_cookie_settings_are_optional_everywhere(self):
+        for opt in (self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["userConfig"]["bc_cookies"],
+                    self._json("mcpb/manifest.json")["user_config"]["bc_cookies"]):
+            self.assertTrue(opt["sensitive"])
+            self.assertEqual(opt["default"], "")  # sin default, Cowork ignora la variable
 
 
 if __name__ == "__main__":
