@@ -11,12 +11,18 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - nada que contenga código que corre fuera del sandbox (el paquete y las copias que
   baja el actualizador) se puede mover, borrar ni cambiar de permisos;
 - no se pueden crear enlaces, FIFOs ni nodos, usar dir_fd, ni cambiar archivos por su
-  descriptor (por eso shutil.rmtree y os.fwalk no funcionan dentro de una receta);
+  descriptor (shutil.rmtree y TemporaryDirectory sí funcionan: usan rutas; os.fwalk no);
+- tampoco se puede cargar código nativo por fuera de import (_imp.create_builtin pasa por
+  el hook, y _imp.create_dynamic no acepta archivos de las carpetas donde se escribe), ni
+  abrir subintérpretes (no tienen el hook);
 - en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
-- conexiones locales solo a sockets que la misma receta dejó escuchando (socketpair y
-  asyncio en Windows).
+- conexiones locales solo a sockets TCP que la misma receta dejó escuchando (socketpair
+  y asyncio en Windows). En Windows asyncio usa el loop con selectores: el de proactor se
+  conecta por _overlapped, que no tiene eventos de auditoría.
+- en las peticiones de http.client (requests incluido) el encabezado Host también tiene
+  que ser de la UC.
 
 El hook no depende de nada que la receta pueda reemplazar: usa sus propias copias de
 builtins, de os y de sus funciones (cambiar os.path.realpath, builtins.getattr o
@@ -28,12 +34,14 @@ al hook; en lo demás hay que pasar las rutas como str.
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
 hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
-un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host, y una
-conexión SQLite creada sin sqlite3.connect (p. ej. con sqlite3.Connection(...)) o a la
-que se le quita el autorizador puede volver a usar ATTACH, y un módulo posix armado de
-nuevo con _imp.create_builtin trae mkfifo y mknod). Por eso el cliente pide
-confirmación antes de ejecutar una receta.
+un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host; uno que
+se conecta a una IP de la UC compartida con otros sitios (p. ej. un CDN) puede pedir otro
+sitio con su propio TLS (SNI) o su propio Host; y una conexión SQLite creada sin
+sqlite3.connect (p. ej. con sqlite3.Connection(...)) o a la que se le quita el
+autorizador puede volver a usar ATTACH). Por eso el cliente pide confirmación antes de
+ejecutar una receta.
 """
+import _imp
 import _socket
 import builtins
 import os
@@ -44,7 +52,7 @@ import tempfile
 import threading
 import weakref
 from pathlib import Path
-from types import CellType, FunctionType, ModuleType, TracebackType
+from types import CellType, FunctionType, ModuleType, SimpleNamespace, TracebackType
 from typing import Any, Dict, Iterable, Tuple
 from urllib.parse import urlsplit
 
@@ -59,11 +67,15 @@ _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
                      # leer o cambiar el estado del hook, o ver lo que hace otro hilo
                      "gc.", "sys.settrace", "sys.setprofile", "sys._current_frames",
                      "sys._current_exceptions", "socket.gethostbyaddr", "socket.getnameinfo",
+                     # un subintérprete no tiene este hook (3.12; en 3.13+ no hay evento: ver install)
+                     "cpython.PyInterpreterState_New",
                      # un enlace hace que lo que escribe el servidor (fuera del sandbox) caiga en otro lado
                      "os.symlink", "os.link")
 # posix/nt ya están cargados (os los usa); volver a cargarlos traería mkfifo y mknod de vuelta.
+# _overlapped (Windows) conecta sockets sin eventos de auditoría.
 _BLOCKED_IMPORTS = frozenset({"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi",
-                              "_xxsubinterpreters", "_interpreters", "posix", "nt"})
+                              "_xxsubinterpreters", "_interpreters", "posix", "nt", "_imp",
+                              "_overlapped"})
 _FRAME_ATTRS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"})
 _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
@@ -173,6 +185,24 @@ def _proxied_host(data: bytes) -> Any:
     return None
 
 
+def _host_headers(data: bytes) -> Tuple[bytes, ...]:
+    """Los valores del encabezado Host de una petición HTTP/1 (sin el puerto)."""
+    head = data.lstrip(b"\r\n")
+    end = head.find(b"\n\r\n")
+    if end < 0:
+        end = head.find(b"\n\n")
+    lines = (head if end < 0 else head[:end + 1]).split(b"\n")
+    if not lines[0].rstrip(b"\r").upper().endswith((b" HTTP/1.1", b" HTTP/1.0")):
+        return ()
+    hosts: Tuple[bytes, ...] = ()
+    for line in lines[1:]:
+        name, sep, value = line.partition(b":")
+        if sep and name.strip().lower() == b"host":
+            value = value.strip()
+            hosts += (value[1:].partition(b"]")[0] if value.startswith(b"[") else value.partition(b":")[0],)
+    return hosts
+
+
 def _make_hook(config: Dict[str, Any]) -> Any:
     writable_roots = _roots(config["write_roots"])
     writable_files = {_norm(f) for f in config["write_files"]}
@@ -182,6 +212,11 @@ def _make_hook(config: Dict[str, Any]) -> Any:
     proxies = frozenset(config["proxies"])
     raw_getaddrinfo = config["getaddrinfo"]  # el de _socket (en C): no pasa por socket.py
     getsockname = config["getsockname"]  # _socket.socket.getsockname: una subclase no lo cambia
+    getsockopt = config["getsockopt"]
+    sol_socket, so_type, sock_stream = config["so_type"]
+    create_builtin = config["create_builtin"]  # el _imp.create_builtin original: solo lo tiene el hook
+    namespace = config["namespace"]  # SimpleNamespace (en C): su .name no se puede cambiar
+    modules = config["modules"]  # el sys.modules que usa el import en C
     weak = config["weakref"]
     here = config["here"]
     str_copy = str.__str__  # una subclase de str como str exacto, sin correr su código
@@ -216,6 +251,8 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             for info in raw_getaddrinfo(query, port):
                 if type(info[4][0]) is str:
                     allowed_ips.add(info[4][0])
+        except OSError:  # el nombre no existe: la llamada de la receta da el error de siempre
+            pass
         finally:
             inside.resolving = None
 
@@ -285,25 +322,61 @@ def _make_hook(config: Dict[str, Any]) -> Any:
                 return addr[1]
         return None
 
-    def listening_on(host: str, port: int) -> bool:
-        """Algún socket de la receta escucha en esa dirección de la propia máquina (así arma
-        socket.socketpair el par en Windows, y asyncio lo usa)."""
-        alive = []
-        found = False
-        for ref in listening:
-            sock = ref()
-            if sock is None:
+    def stream(sock: Any) -> bool:
+        try:
+            kind = getsockopt(sock, sol_socket, so_type)
+        except (OSError, TypeError):
+            return False
+        return type(kind) is int and kind == sock_stream
+
+    def listening_on(sock: Any, host: str, port: int) -> bool:
+        """Algún socket TCP de la receta escucha en esa dirección de la propia máquina (así
+        arma socket.socketpair el par en Windows, y asyncio lo usa)."""
+        if not stream(sock):
+            return False
+        for ref in tuple(listening):
+            mine = ref()
+            if mine is None:
+                try:
+                    listening.remove(ref)
+                except ValueError:  # otro hilo ya lo sacó
+                    pass
                 continue
-            alive.append(ref)
             try:
-                name = getsockname(sock)
+                name = getsockname(mine)
             except OSError:
                 continue
             if type(name) is tuple and len(name) >= 2 and type(name[0]) is str and name[0] == host \
-                    and type(name[1]) is int and name[1] == port:
-                found = True
-        listening[:] = alive
-        return found
+                    and type(name[1]) is int and name[1] == port and stream(mine):
+                return True
+        return False
+
+    def load_builtin(args: Tuple[Any, ...]) -> None:
+        """_imp.create_builtin (ver _create_builtin): carga el módulo si se puede importar."""
+        if len(args) != 2 or type(args[0]) is not str or type(args[1]) is not list:
+            deny("_imp.create_builtin")
+        name, box = args
+        if not import_allowed(name):
+            deny(f"importar {show(name)}")
+        try:
+            module = create_builtin(namespace(name=name))
+        except Exception:
+            return  # _create_builtin avisa que no se pudo
+        box.append(module)
+
+    def import_allowed(name: Any) -> bool:
+        # Cualquier parte: un módulo nativo se inicia por el último nombre (x._ctypes es _ctypes).
+        return type(name) is str and not any(part in _BLOCKED_IMPORTS for part in name.split("."))
+
+    def check_native(path: Any) -> None:
+        """_imp.create_dynamic: nada escrito por la receta (o que ella pueda cambiar)."""
+        if path is None:
+            return
+        if type(path) is not str and type(path) is not bytes:
+            deny("cargar código nativo")
+        full = _norm(path)
+        if _under(full, writable_roots) or full in writable_files:
+            deny(f"cargar código nativo desde {_decode(path)!r}")
 
     def hook(event: str, args: Tuple[Any, ...]) -> None:
         busy = getattr(inside, "active", False)
@@ -336,8 +409,17 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         if event.startswith(_BLOCKED_PREFIXES):
             deny(event)
         elif event == "import":
-            if type(args[0]) is not str or args[0].partition(".")[0] in _BLOCKED_IMPORTS:
+            native = args[1] if len(args) > 1 else None  # _imp.create_dynamic trae el archivo
+            # Con None en sys.modules, el import da ImportError (lo que espera quien lo
+            # prueba con try/except). Si se quita el None antes de cargarlo, la carga pasa
+            # por create_builtin o create_dynamic, que no lo dejan.
+            halted = native is None and type(args[0]) is str and type(modules) is dict and \
+                args[0] in modules and modules[args[0]] is None
+            if not import_allowed(args[0]) and not halted:
                 deny(f"importar {show(args[0])}")
+            check_native(native)
+        elif event == "bc_scraper.create_builtin":
+            load_builtin(args)
         elif event == "object.__getattr__":
             if len(args) > 1 and type(args[1]) is str and args[1] == "tb_frame" and sandbox_frame(args[0]):
                 deny("inspeccionar el sandbox")
@@ -357,19 +439,19 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         elif event == "socket.connect":
             addr = args[1] if len(args) > 1 else None
             port = loopback(addr)
-            if port is not None and listening_on(addr[0], port):
+            if port is not None and listening_on(args[0], addr[0], port):
                 return
             ip = addr[0] if type(addr) is tuple and len(addr) > 0 else addr
             if type(ip) is not str or ip not in allowed_ips:
                 deny(f"conectarse a {show(ip)}")
         elif event in ("socket.sendto", "socket.sendmsg"):
             deny(event)
-        elif event == "http.client.send":  # peticiones que pasan por un proxy
+        elif event == "http.client.send":  # el host que se pide (también a través de un proxy)
             data = args[1] if len(args) > 1 else b""
-            data = bytes(data[:300]) if type(data) is bytes or type(data) is bytearray else b""
-            host = _proxied_host(data)
-            if host is not None and not host_allowed(host):
-                deny(f"conectarse a {show(host)}")
+            data = bytes(data) if type(data) is bytes or type(data) is bytearray else b""
+            for host in (_proxied_host(data[:300]),) + _host_headers(data):
+                if host is not None and not host_allowed(host):
+                    deny(f"conectarse a {show(host)}")
         elif event == "urllib.Request":
             if type(args[0]) is not str or not host_allowed(_url_host(args[0])):
                 deny(f"conectarse a {show(args[0])}")
@@ -530,13 +612,14 @@ def _sqlite_connect(real_connect: Any, connection: Any, deny_code: int, attach: 
 
 
 def _walk_tb(tb: Any) -> Any:
-    """traceback.walk_tb que se detiene en los frames del sandbox (no se pueden leer), para
+    """traceback.walk_tb que se salta los frames del sandbox (no se pueden leer), para
     que traceback.print_exc() y logging.exception() sigan funcionando en las recetas."""
     while tb is not None:
         try:
             frame = tb.tb_frame
         except PermissionError:
-            return
+            tb = tb.tb_next  # el resto (la receta) sí se muestra
+            continue
         yield frame, tb.tb_lineno
         tb = tb.tb_next
 
@@ -547,12 +630,57 @@ def _walk_tb_positions(real: Any) -> Any:
             try:
                 tb.tb_frame
             except PermissionError:
-                return
+                tb = tb.tb_next
+                continue
             for item in real(tb):  # una entrada a la vez, cortada en la siguiente
                 yield item
                 break
             tb = tb.tb_next
     return walk
+
+
+def _create_builtin(spec: Any) -> Any:
+    """_imp.create_builtin: el original lo tiene solo el hook, que lo llama si el módulo se
+    puede importar (cargarlo así no tiene evento de auditoría)."""
+    box: list = []
+    name = spec.name
+    sys.audit("bc_scraper.create_builtin", name, box)
+    if not box:
+        raise ImportError(f"no se pudo cargar el módulo {name!r}", name=name)
+    return box[0]
+
+
+def _stub(name: str, why: str) -> ModuleType:
+    """Un módulo vacío en lugar de uno nativo peligroso: cualquier atributo se bloquea."""
+    def blocked(attr: str) -> Any:
+        _deny(why)
+    stub = ModuleType(name)
+    stub.__getattr__ = blocked  # type: ignore[attr-defined]
+    return stub
+
+
+def _selector_asyncio() -> None:
+    """Windows: asyncio usa el loop con selectores (pasa por socket, que se audita); el de
+    proactor se conecta por _overlapped, que no se audita y queda bloqueado."""
+    import warnings
+
+    stub = _stub("_overlapped", "usar _overlapped (en las recetas, asyncio usa el loop con selectores)")
+    sys.modules["_overlapped"] = stub
+    import asyncio
+    import asyncio.windows_events as windows_events
+
+    windows_events._overlapped = stub  # por si ya estaba importado
+    with warnings.catch_warnings():  # 3.14 avisa que las políticas se van a ir
+        warnings.simplefilter("ignore", DeprecationWarning)
+        selector = getattr(windows_events, "_WindowsSelectorEventLoopPolicy", None) or \
+            windows_events.WindowsSelectorEventLoopPolicy
+        for module in (windows_events, asyncio):
+            for name in ("DefaultEventLoopPolicy", "_DefaultEventLoopPolicy"):
+                if name in vars(module):
+                    setattr(module, name, selector)
+            if "EventLoop" in vars(module):  # asyncio.run(loop_factory=asyncio.EventLoop)
+                module.EventLoop = windows_events.SelectorEventLoop
+        getattr(asyncio.events, "_set_event_loop_policy", asyncio.set_event_loop_policy)(selector())
 
 
 def _proxy_hosts() -> Tuple[str, ...]:
@@ -580,11 +708,15 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     config = {"write_roots": texts(write_roots), "write_files": texts(write_files), "private": texts(private),
               "read_roots": texts(read_roots), "protected": texts(protected), "proxies": _proxy_hosts(),
               "getaddrinfo": _socket.getaddrinfo, "getsockname": _socket.socket.getsockname,
+              "getsockopt": _socket.socket.getsockopt,
+              "so_type": (_socket.SOL_SOCKET, _socket.SO_TYPE, _socket.SOCK_STREAM),
+              "create_builtin": _imp.create_builtin, "namespace": SimpleNamespace, "modules": sys.modules,
               "weakref": weakref.ref, "local": threading.local, "here": _make_hook.__code__.co_filename}
     hook = _private_globals()["_make_hook"](config)
 
     # subprocess se puede importar (muchas librerías lo hacen), pero su fork_exec no tiene
     # evento de auditoría: se le quita, y _posixsubprocess ya no se puede volver a importar.
+    import shutil
     import subprocess
     import traceback
 
@@ -621,7 +753,22 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
                 setattr(module, name, no_node)
     if hasattr(subprocess, "_fork_exec"):
         subprocess._fork_exec = no_fork_exec
+    if hasattr(subprocess, "_posixsubprocess"):  # 3.10: usa el módulo entero
+        subprocess._posixsubprocess = _stub("_posixsubprocess", "lanzar otros programas")
     sys.modules.pop("_posixsubprocess", None)
+    # Con rutas en vez de descriptores de carpeta (dir_fd no se puede revisar). 3.14 elige
+    # la versión de rmtree al importar shutil.
+    shutil._use_fd_functions = False
+    if hasattr(shutil, "_rmtree_impl"):
+        shutil._rmtree_impl = shutil._rmtree_unsafe
+    # Un subintérprete corre sin este hook. Con None, `import _interpreters` da ImportError
+    # (concurrent.futures, que asyncio importa en 3.14, lo espera así); si la receta quita
+    # el None, el import pasa por el hook y se bloquea.
+    for name in ("_interpreters", "_xxsubinterpreters"):
+        sys.modules[name] = None  # type: ignore[assignment]
+    if _WINDOWS:
+        _selector_asyncio()
+    _imp.create_builtin = _create_builtin
     sys.addaudithook(hook)
 
 

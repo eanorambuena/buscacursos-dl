@@ -60,6 +60,14 @@ jobs:
       - name: Pruebas sin red
         run: uv run --python 3.12 python -m unittest discover tests
 
+      # La mínima que se acepta y la más nueva (la que baja uv en un computador sin Python):
+      # el sandbox de recetas depende de detalles de cada versión.
+      - name: Pruebas sin red (Python 3.10)
+        run: uv run --python 3.10 python -m unittest discover tests
+
+      - name: Pruebas sin red (Python 3.14)
+        run: uv run --python 3.14 python -m unittest discover tests
+
       # Cada prueba de instalación parte con la caché de uv y sus Pythons vacíos,
       # como un computador nuevo: no reutiliza lo que bajaron los pasos anteriores.
       - name: Plugin de Claude (uvx desde el zip de GitHub)

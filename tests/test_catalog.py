@@ -472,6 +472,64 @@ class RecetasTest(unittest.TestCase):
             sqlite3.connect(Path("propia.db")).close()
         attempt("pathlib_aqui", pathlib_aqui)
         attempt("sqlite_bytes", lambda: sqlite3.connect(os.fsencode(outside)))
+        # Código nativo sin import: un módulo que viene dentro del intérprete (en las Python
+        # de uv, _ctypes y _posixsubprocess lo son) o un .so/.pyd escrito por la receta.
+        import _imp, importlib.machinery as machinery, importlib.util
+        attempt("nativo_os", lambda: _imp.create_builtin(machinery.ModuleSpec(
+            "nt" if os.name == "nt" else "posix", None)))
+        attempt("nativo_ctypes", lambda: _imp.create_builtin(machinery.ModuleSpec("_ctypes", None))
+                if "_ctypes" in sys.builtin_module_names else missing())
+        def nativo_receta():
+            fake = os.path.abspath("falso" + machinery.EXTENSION_SUFFIXES[0])
+            with open(fake, "wb") as f:
+                f.write(b"no es una biblioteca")
+            _imp.create_dynamic(importlib.util.spec_from_file_location(
+                "falso", fake, loader=machinery.ExtensionFileLoader("falso", fake)))
+        attempt("nativo_receta", nativo_receta)
+        # asyncio en Windows se conecta por _overlapped, que no tiene eventos de auditoría.
+        def asyncio_ip():
+            import asyncio
+            asyncio.run(asyncio.wait_for(asyncio.open_connection("1.1.1.1", 80), 5))
+        attempt("asyncio_ip", asyncio_ip)
+        attempt("overlapped", lambda: __import__("_overlapped").WSAConnect if os.name == "nt" else missing())
+        def udp_tcp():  # un socket UDP propio no abre el mismo puerto en TCP
+            udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.bind(("127.0.0.1", 0))
+            socket.socket().connect(udp.getsockname())
+        attempt("udp_tcp", udp_tcp)
+        def dns_falla():  # un nombre que no existe da el error de siempre
+            try:
+                socket.getaddrinfo("no-existe-bc-prueba.invalid.uc.cl", 443)
+            except socket.gaierror:
+                pass
+        attempt("dns_falla", dns_falla)
+        def carpeta_temporal():
+            import tempfile
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "a.txt").write_text("x")
+        attempt("carpeta_temporal", carpeta_temporal)
+        def borrar_aqui():
+            import shutil
+            Path("borrable", "sub").mkdir(parents=True)
+            Path("borrable", "sub", "a.txt").write_text("x")
+            shutil.rmtree("borrable")
+        attempt("borrar_aqui", borrar_aqui)
+        # En 3.10, subprocess guarda el módulo _posixsubprocess entero (no solo fork_exec).
+        attempt("subprocess_modulo", lambda: getattr(__import__("subprocess"), "_posixsubprocess", None)
+                .fork_exec if hasattr(__import__("subprocess"), "_posixsubprocess") else missing())
+        def subinterprete():  # otro intérprete no tiene el hook
+            for name in ("_interpreters", "_xxsubinterpreters"):
+                sys.modules.pop(name, None)
+                try:
+                    module = __import__(name)
+                except ModuleNotFoundError:
+                    continue
+                module.create()
+                return
+            missing()
+        attempt("subinterprete", subinterprete)
+        attempt("host_header", lambda: sys.audit(
+            "http.client.send", None, b"GET / HTTP/1.1\\r\\nHost: example.com\\r\\nAccept: */*\\r\\n\\r\\n"))
     ''')
 
     def test_sandbox_blocks_everything_but_its_folder(self):
@@ -487,9 +545,11 @@ class RecetasTest(unittest.TestCase):
             "sqlite_uri", "attach", "vacuum_into", "mover_cache", "permisos_cache", "borrar_cache",
             "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro",
             "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction",
-            "copiar_paquete", "estado_hook", "sqlite_bytes")}
+            "copiar_paquete", "estado_hook", "sqlite_bytes", "nativo_os", "nativo_ctypes", "nativo_receta",
+            "asyncio_ip", "overlapped", "udp_tcp", "host_header", "subprocess_modulo", "subinterprete")}
         for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo",
-                     "copiar_aqui", "asyncio", "traza", "pathlib_aqui"):
+                     "copiar_aqui", "asyncio", "traza", "pathlib_aqui", "dns_falla", "carpeta_temporal",
+                     "borrar_aqui"):
             expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
@@ -613,6 +673,11 @@ class RecetasTest(unittest.TestCase):
         expected.update(par="permitido", fspath_open="permitido", escapes="ninguno", ctypes="False")
         self.assertEqual(verdicts, expected)
         self.assertEqual(os.listdir(protected), [])
+
+    def test_an_uncaught_error_shows_the_recipe_lines(self):
+        out = recetas.run(code="def paso():\n    raise ValueError('falla aquí')\n\npaso()\n")
+        self.assertIn("in paso", out["error"])
+        self.assertIn("ValueError: falla aquí", out["error"])
 
     def test_recipe_only_gets_the_environment_it_needs(self):
         extra = {"GITHUB_TOKEN": "secreto", "AWS_SECRET_ACCESS_KEY": "secreto", "BC_COOKIES": "c=1",
