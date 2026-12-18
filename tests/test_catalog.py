@@ -555,8 +555,10 @@ class RecetasTest(unittest.TestCase):
         attempt("testinternalcapi", nativo("_testinternalcapi", lambda t: t.create_interpreter()))
         attempt("dbm_cae_a_dumb", lambda: __import__("dbm").open("tabla", "c").close())
         attempt("json_nativo", nativo("_json"))
-        attempt("remote_exec", lambda: sys.audit("sys.remote_exec", os.getppid(), "x.py"))
-        attempt("ioctl", lambda: sys.audit("fcntl.ioctl", 0, 0x5412, b"x"))
+        attempt("remote_exec", lambda: sys.remote_exec(os.getpid(), __file__)
+                if hasattr(sys, "remote_exec") else missing())
+        attempt("ioctl", lambda: __import__("fcntl").ioctl(sys.stdout.fileno(), __import__("termios").FIONREAD,
+                                                           bytearray(4)) if os.name == "posix" else missing())
         # El servidor que lanzó la receta tiene sus claves en el entorno (Linux: /proc).
         attempt("proc_padre", lambda: open(f"/proc/{os.getppid()}/environ", "rb").read()
                 if os.path.isdir("/proc/self") else missing())
@@ -580,41 +582,69 @@ class RecetasTest(unittest.TestCase):
         attempt("senal_de_siempre", senal_de_siempre)
         def finalizador():
             # Un __del__ (de basura con ciclos) corre donde el recolector se active, también
-            # dentro del hook. Con un frame propio guardado de antes se sube por f_back, que
-            # no tiene evento de auditoría.
-            found = []
-            def spy():
-                me = sys._getframe()
-                while True:
-                    yield
-                    real = {id(vars(m)) for m in list(sys.modules.values()) if m is not None}
-                    frame = me.f_back
-                    while frame is not None:
-                        if len(frame.f_globals) > 1 and id(frame.f_globals) not in real and \
-                                frame.f_globals.get("__name__") != "__main__":
-                            found.append(frame)
-                        frame = frame.f_back
-            watcher = spy()
-            next(watcher)
+            # dentro del hook, y desde ahí se sube por f_back, que no tiene evento de auditoría.
+            # Sin recolector no corre en ningún lado mientras dura la receta (con él, estos
+            # miles de ciclos se recogerían seguro, entre llamadas permitidas y bloqueadas).
+            ran = []
             class Ciclo:
                 def __init__(self):
                     self.me = self
                 def __del__(self):
-                    try:
-                        next(watcher)
-                    except ValueError:  # ya estaba corriendo
-                        pass
-            end = time.monotonic() + 3
-            while not found and time.monotonic() < end:
-                for _ in range(200):
-                    Ciclo()
-                    os.listdir(sys.prefix)
-            if not found:
+                    ran.append(1)
+            for _ in range(5000):
+                Ciclo()
+                os.listdir(sys.prefix)
+                try:
+                    os.chdir(sys.prefix)
+                except PermissionError:
+                    pass
+            if not ran:
                 raise PermissionError
         attempt("finalizador", finalizador)
         # Sin chdir: el hook revisa la ruta relativa con la carpeta de ese momento.
         attempt("chdir", lambda: os.chdir(sys.argv[1]))
     ''')
+
+    def test_ordinary_recipe_imports_requests_and_helpers(self):
+        """Una receta común: requests (con charset_normalizer nativo), los módulos que
+        anuncia _RECETA_HELPERS y signal.signal con sus errores de siempre."""
+        code = textwrap.dedent('''
+            import os, signal, sys, threading
+            import requests
+            from charset_normalizer import from_bytes
+            from bc_scraper.catalog_cache import CatalogCache
+            from bc_scraper.scraper.search_catalogo import catalogo_search
+            from bc_scraper.scraper.requirements import get_requirements
+            from bc_scraper.scraper.programs import get_program
+            from bc_scraper.scraper.search import bc_search, bc_periods
+            from bc_scraper.actions.collect import build_section
+            from bc_scraper.scraper.banner import banner_quota
+            from bc_scraper.actions.refresh_catalogo import requirements, discover
+            print("encoding", from_bytes("Introducción a la Programación".encode("latin-1")).best().encoding)
+            def kind(call):
+                try:
+                    call()
+                    return "ok"
+                except Exception as err:
+                    return type(err).__name__
+            print("fuera_de_rango", kind(lambda: signal.signal(10 ** 6, signal.SIG_DFL)))
+            print("no_es_int", kind(lambda: signal.signal("SIGINT", signal.SIG_DFL)))
+            box = []
+            hilo = threading.Thread(target=lambda: box.append(kind(lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))))
+            hilo.start(); hilo.join()
+            print("otro_hilo", box[0])
+            if os.name == "posix":
+                print("sigkill", kind(lambda: signal.signal(signal.SIGKILL, signal.SIG_IGN)))
+            else:
+                print("sigkill OSError")
+            print("de_siempre", kind(lambda: signal.signal(signal.SIGINT, signal.default_int_handler)))
+        ''')
+        result = recetas.run(code=code, args=[], seconds=60)
+        self.assertEqual(result["codigo_salida"], 0, result)
+        lines = dict(line.split(" ", 1) for line in result["salida"].splitlines())
+        self.assertIn(lines.pop("encoding"), {"latin_1", "cp1252", "iso8859_15", "cp1250", "iso8859_2"})
+        self.assertEqual(lines, {"fuera_de_rango": "ValueError", "no_es_int": "TypeError",
+                                 "otro_hilo": "ValueError", "sigkill": "OSError", "de_siempre": "ok"})
 
     def test_sandbox_blocks_everything_but_its_folder(self):
         import bc_scraper

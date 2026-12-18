@@ -6,7 +6,7 @@ Uso interno del servidor MCP (ver `recetas.py`):
 Los límites se aplican con un audit hook (PEP 578), que el script no puede quitar:
 - red: solo hosts *.uc.cl (también a través del proxy del sistema, si lo hay);
 - no se pueden lanzar otros programas; solo se cargan los módulos nativos de una lista
-  blanca (_NATIVE_ALLOWED: los de la biblioteca estándar y las dependencias que
+  blanca (_NATIVE_ALLOWED: casi todos los de la biblioteca estándar y las dependencias que
   buscacursos-dl usa), así que no hay ctypes, cffi, tkinter, readline, curses, mmap,
   dbm nativo ni _testinternalcapi;
 - solo se puede escribir en la carpeta de recetas, en la temporal y en el archivo del
@@ -23,7 +23,7 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas): el gc se
-  pausa mientras corre el hook (un __del__ no puede correr dentro de él y subir por
+  apaga durante toda la receta (un __del__ que corriera dentro del hook podría subir por
   f_back, que no tiene evento de auditoría), y signal.signal solo acepta SIG_DFL,
   SIG_IGN y default_int_handler (un manejador en Python podría interrumpir el hook);
 - sys.remote_exec (3.14) y fcntl.ioctl están bloqueados.
@@ -112,8 +112,10 @@ _NATIVE_ALLOWED = frozenset({
     "termios", "time", "unicodedata", "zlib",
     "_scproxy",  # macOS: el proxy del sistema
     "_winapi", "msvcrt", "winreg", "_wmi",  # Windows: subprocess, mimetypes, urllib y platform
-    # de las dependencias (requests y mcp)
-    "charset_normalizer.md", "charset_normalizer.cd", "pydantic_core._pydantic_core", "rpds.rpds"})
+    # de las dependencias: charset_normalizer (requests; md__mypyc en las 3.4.x) y pydantic_core
+    # y rpds (los usa el servidor; mcp en sí no carga en una receta: cryptography queda fuera)
+    "charset_normalizer.md", "charset_normalizer.md__mypyc", "charset_normalizer.cd",
+    "pydantic_core._pydantic_core", "rpds.rpds"})
 _FRAME_ATTRS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"})
 _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
@@ -257,12 +259,6 @@ def _make_hook(config: Dict[str, Any]) -> Any:
     namespace = config["namespace"]  # SimpleNamespace (en C): su .name no se puede cambiar
     set_signal = config["signal"]  # el _signal.signal original: solo lo tiene el hook
     default_handler = config["default_handler"]  # signal.default_int_handler (en C: no guarda el frame)
-    # El recolector de basura corre los __del__ de la receta donde se active, también aquí
-    # dentro; desde ahí (con un frame guardado de antes) se llega a los frames del hook por
-    # f_back, que no tiene evento de auditoría. Mientras algún hilo está en el hook, no corre.
-    gc_enabled, gc_disable, gc_enable = config["gc"]
-    gc_lock = config["lock"]()
-    gc_paused = [0, False]  # hilos dentro del hook, si estaba activo antes
     modules = config["modules"]  # el sys.modules que usa el import en C
     weak = config["weakref"]
     here = config["here"]
@@ -439,7 +435,13 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         signum, handler, box = args
         if type(handler) is not int and handler is not default_handler:
             raise DeniedSignal("Bloqueado en recetas: instalar manejadores de señales.")
-        box.append(set_signal(signum, handler))
+        if type(signum) is not int:  # un __index__ de la receta correría aquí dentro
+            box.append((TypeError, ("signal.signal en recetas: el número de señal tiene que ser int",)))
+            return
+        try:
+            box.append((None, set_signal(signum, handler)))
+        except (ValueError, OSError) as err:  # señal inválida, SIGKILL, otro hilo: los de siempre
+            box.append((type(err), err.args))
 
     def import_allowed(name: Any) -> bool:
         # Cualquier parte: un módulo nativo se inicia por el último nombre (x._ctypes es _ctypes).
@@ -458,26 +460,12 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         if _under(full, writable_roots) or full in writable_files:
             deny(f"cargar código nativo desde {_decode(path)!r}")
 
-    def pause_gc() -> None:
-        with gc_lock:
-            if gc_paused[0] == 0:
-                gc_paused[1] = gc_enabled()
-                gc_disable()
-            gc_paused[0] += 1
-
-    def resume_gc() -> None:
-        with gc_lock:
-            gc_paused[0] -= 1
-            if gc_paused[0] == 0 and gc_paused[1]:
-                gc_enable()
-
     def hook(event: str, args: Tuple[Any, ...]) -> None:
         busy = getattr(inside, "active", False)
         if busy and own_event(event, args):
             return
         message = interrupted = None
         kind = PermissionError
-        pause_gc()
         inside.active = True
         try:
             if busy and (event in _FRAME_EVENTS or (event == "object.__getattr__" and len(args) > 1 and
@@ -497,7 +485,6 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             message = f"Bloqueado en recetas: no se pudo revisar {event}."
         finally:
             inside.active = busy
-            resume_gc()
         # Una excepción nueva, fuera del except: la traza no lleva los frames de lo que corrió
         # aquí dentro (ni de las copias de os), que tienen el estado del hook.
         if interrupted:
@@ -755,21 +742,31 @@ def _create_builtin(spec: Any) -> Any:
     return box[0]
 
 
-def _gc_switches() -> Tuple[Any, Any, Any]:
-    """gc.isenabled, disable y enable para el hook; gc no queda en sys.modules (la receta
-    no lo puede importar)."""
+def _disable_gc() -> None:
+    """Apaga el recolector de basura para toda la receta (gc no queda en sys.modules: la
+    receta no lo puede importar ni volver a encender).
+
+    El recolector corre los __del__ de la receta donde se active, también dentro del hook
+    (en 3.12+ basta con que quede pendiente justo antes del evento: corre al entrar a la
+    función, antes de su primera línea); desde ahí, con un frame guardado de antes, se llega
+    a los frames del hook por f_back, que no tiene evento de auditoría. Sin recolector, los
+    ciclos de la receta se liberan recién al terminar el proceso (la recolección final corre
+    desde C, sin el hook en la pila); las recetas son cortas y tienen tiempo límite."""
     loaded = "gc" in sys.modules
     import gc
+    gc.disable()
     if not loaded:
         del sys.modules["gc"]
-    return gc.isenabled, gc.disable, gc.enable
 
 
 def _set_signal(signalnum: Any, handler: Any) -> Any:
     """_signal.signal: el original lo tiene solo el hook (ver register_handler)."""
     box: list = []
     sys.audit("bc_scraper.signal", signalnum, handler, box)
-    return box[0]
+    error, result = box[0]
+    if error is not None:  # una excepción nueva: la de adentro lleva los frames del hook
+        raise error(*result)
+    return result
 
 
 def _stub(name: str, why: str) -> ModuleType:
@@ -827,6 +824,7 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     def texts(paths: Iterable[Any]) -> Tuple[str, ...]:
         return tuple(os.fsdecode(p) for p in paths if p)
 
+    _disable_gc()  # antes de que gc quede bloqueado
     config = {"write_roots": texts(write_roots), "write_files": texts(write_files), "private": texts(private),
               "read_roots": texts(read_roots), "protected": texts(protected), "proxies": _proxy_hosts(),
               "getaddrinfo": _socket.getaddrinfo, "getsockname": _socket.socket.getsockname,
@@ -835,7 +833,6 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
               "create_builtin": _imp.create_builtin, "namespace": SimpleNamespace, "modules": sys.modules,
               "signal": _signal.signal,
               "default_handler": _signal.default_int_handler,
-              "gc": _gc_switches(), "lock": threading.Lock,
               "weakref": weakref.ref, "local": threading.local, "here": _make_hook.__code__.co_filename}
     hook = _private_globals()["_make_hook"](config)
 
