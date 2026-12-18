@@ -14,17 +14,22 @@ Variables de entorno:
 """
 
 import argparse
+import inspect
 import logging
 import os
 import re
 import sys
+import threading
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
+from . import __version__, recetas, updater
+from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
+from .catalog_cache import CatalogCache, sin_tildes
 from .scraper.banner import banner_quota
 from .scraper.programs import get_program
 from .scraper.request import BotChallengeError
@@ -50,12 +55,15 @@ _SIGLA = re.compile(r"[A-Z0-9]{1,10}")
 _NRC = re.compile(r"\d{1,6}")
 _PERIODO = re.compile(r"\d{4}-[1-3]")
 _PROGRAM_MISSING = "Programa de curso no disponible"
-_HTML_TAG = re.compile(r"<[^>]+>")
+_HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
+# Hasta cuántos ramos se revalidan dentro de la misma llamada (~10 s); más, en segundo plano.
+_SYNC_REFRESH = 40
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 server = MCPServer(
     "buscacursos-uc",
+    version=__version__,
     instructions=(
         "Consulta cursos de la Pontificia Universidad Católica de Chile (UC). "
         "Buscacursos tiene las secciones dictadas en un periodo (profesores, horario, "
@@ -64,7 +72,15 @@ server = MCPServer(
         "AAAA-S (1 = primer semestre, 2 = segundo, 3 = TAV). Si no sabes el periodo, "
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
-        "módulo 3 (l, m, w, j, v, s)."
+        "módulo 3 (l, m, w, j, v, s). "
+        "Hay un caché local con todos los ramos del Catálogo y sus requisitos: para preguntas "
+        "sobre muchos ramos (p. ej. qué ramos piden MAT1610, ramos de 10 créditos de una escuela) "
+        "usa `consultar_catalogo`, que responde al instante desde el caché, y dile al usuario de "
+        "qué fecha son esos datos. Ofrece `actualizar_catalogo` solo si el usuario quiere datos "
+        "más recientes, diciéndole cuánto tardará. Para un ramo puntual, `obtener_requisitos` ya "
+        "consulta el Catálogo en vivo y actualiza el caché. "
+        "Si ninguna herramienta responde la pregunta, escribe una receta: un script Python que use "
+        "buscacursos-dl (ver `ejecutar_receta`); revisa antes `listar_recetas` por si ya existe una."
     ),
 )
 
@@ -184,6 +200,27 @@ def buscar_secciones(
     return result
 
 
+_cache_instance: Optional[CatalogCache] = None
+_cache_lock = threading.Lock()
+_refresh_job: Optional[refresh_catalogo.Refresh] = None
+
+
+def _cache() -> CatalogCache:
+    """El caché del catálogo, cargado la primera vez que se usa (foto del paquete + lo ya actualizado)."""
+    global _cache_instance
+    with _cache_lock:
+        if _cache_instance is None:
+            _cache_instance = CatalogCache()
+        return _cache_instance
+
+
+def _cache_info() -> Dict[str, Any]:
+    info = _cache().stats()
+    if _refresh_job is not None:
+        info["actualizacion"] = _refresh_job.status()
+    return info
+
+
 @server.tool(title="Buscar en Catálogo UC", annotations=_READ_ONLY)
 def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> Dict[str, Any]:
     """Busca ramos en Catálogo UC por sigla o prefijo (p. ej. 'IIC' o 'MAT1') y/o por
@@ -197,23 +234,225 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         raise ToolError("Indica `sigla` (p. ej. 'IIC22') o `nombre` (p. ej. 'programación').")
     sigla = _code(sigla, "sigla", _SIGLA, "IIC22") if sigla.strip() else ""
     limite = _limit(limite)
-    found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
+    try:
+        found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
+    except ToolError as err:  # sin Catálogo en vivo: lo que haya en el caché, con su fecha
+        sql = ("SELECT sigla, nombre, creditos, escuela, nivel, vigente FROM ramos WHERE sigla LIKE ? "
+               "AND sin_tildes(nombre) LIKE ? ORDER BY sigla")
+        cached = _cache().query(sql, limite, (sigla + "%", f"%{sin_tildes(nombre.strip())}%"))
+        return {"total": len(cached["filas"]), "truncado": cached["truncado"],
+                "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
+                "fuente": "caché local", "datos": _cache_info(),
+                "aviso": f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"}
+    _cache().upsert(refresh_catalogo.metadata(c) for c in found)
     return {"total": len(found), "truncado": len(found) > limite, "ramos": found[:limite]}
 
 
 @server.tool(title="Obtener requisitos", annotations=_READ_ONLY)
-def obtener_requisitos(sigla: str) -> Dict[str, str]:
+def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     """Prerrequisitos, relación entre requisitos y restricciones, restricciones y
-    equivalencias de un ramo, tal como los publica Catálogo UC.
+    equivalencias de un ramo, leídos en vivo de Catálogo UC (y guardados en el caché).
 
     En `requisitos`, '(c)' indica correquisito y 'o' / 'y' combinan alternativas.
+    Si Catálogo UC no responde, devuelve lo guardado en el caché con su fecha
+    (`actualizado`) y un `aviso`. Si el dato cambió respecto del caché, `antes` trae
+    lo que había. Para saber qué ramos piden un ramo usa `consultar_catalogo`.
     """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
-    req, conn, restr, equiv = _scrape(get_requirements, _CATALOG, sigla)
-    if {req, conn, restr, equiv} == {"No tiene"} and not _exists_in_catalog(sigla):
+    cached = _cache().get(sigla)
+    keys = ("requisitos", "relacion", "restricciones", "equivalencias")
+    try:
+        req, conn, restr, equiv = _scrape(get_requirements, _CATALOG, sigla)
+    except ToolError as err:
+        if not cached or not cached.get("actualizado"):
+            raise
+        return {"sigla": sigla, "nombre": cached.get("nombre"), **{k: cached[k] for k in keys},
+                "actualizado": cached["actualizado"], "fuente": "caché local",
+                "aviso": f"Catálogo UC no respondió; este dato es del {cached['actualizado']}. {err}"}
+    if {req, conn, restr, equiv} == {"No tiene"} and not cached and not _exists_in_catalog(sigla):
         raise ToolError(f"La sigla {sigla} no existe en Catálogo UC; búscala con `buscar_en_catalogo`.")
-    return {"sigla": sigla, "requisitos": req, "relacion": conn,
-            "restricciones": restr, "equivalencias": equiv}
+    fresh = {"sigla": sigla, "requisitos": req, "relacion": conn, "restricciones": restr,
+             "equivalencias": equiv, "actualizado": refresh_catalogo.today()}
+    _cache().upsert([fresh])
+    result: Dict[str, Any] = {"sigla": sigla, "nombre": (cached or {}).get("nombre"),
+                              **{k: fresh[k] for k in keys}, "actualizado": fresh["actualizado"],
+                              "fuente": "Catálogo UC (en vivo)"}
+    if cached and cached.get("actualizado") and any(cached[k] != fresh[k] for k in keys):
+        result["antes"] = {**{k: cached[k] for k in keys}, "actualizado": cached["actualizado"]}
+    return result
+
+
+@server.tool(title="Consultar el catálogo (caché)", annotations=_READ_ONLY)
+def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
+    """Consulta SQL (SQLite, solo SELECT) sobre el caché local con todos los ramos de
+    Catálogo UC. Responde al instante y sin consultar a la UC: úsala para preguntas
+    sobre muchos ramos, y dile al usuario la fecha de los datos (`datos`).
+
+    Tablas:
+    - ramos(sigla, nombre, creditos, escuela, nivel, vigente, requisitos, relacion,
+      restricciones, equivalencias, actualizado). `vigente` es 1/0; los textos sin
+      requisitos dicen 'No tiene'; `actualizado` es la fecha (AAAA-MM-DD) en que se
+      leyeron los requisitos de ese ramo. Los nombres suelen venir sin tildes: compara
+      con sin_tildes(nombre) LIKE '%' || sin_tildes('programación') || '%'.
+    - requisitos(sigla, requiere, correquisito): una fila por sigla mencionada en los
+      requisitos de `sigla` (correquisito = 1 si lleva '(c)'). Sirve para la pregunta
+      inversa, p. ej. qué ramos vigentes piden MAT1610:
+      SELECT r.sigla, r.nombre, r.requisitos FROM requisitos q JOIN ramos r USING (sigla)
+      WHERE q.requiere = 'MAT1610' AND r.vigente = 1
+    - equivalencias(sigla, equivalente): una fila por sigla equivalente.
+
+    Si hay más de `limite` filas (máximo 200), la respuesta se corta y `truncado` es
+    true: agrega filtros, ORDER BY o un COUNT(*). Si el usuario quiere datos más
+    recientes, ofrécele `actualizar_catalogo`.
+    """
+    try:
+        result = _cache().query(sql, _limit(limite))
+    except Exception as err:  # SQL inválido, escritura o consulta muy lenta
+        raise ToolError(f"Consulta rechazada ({type(err).__name__}: {err}). Solo se aceptan SELECT "
+                        "sobre ramos, requisitos y equivalencias, de menos de 5 s.") from err
+    return {**result, "datos": _cache_info()}
+
+
+@server.tool(title="Actualizar el caché del catálogo",
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                         idempotent_hint=True, open_world_hint=True))
+def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", todo: bool = False,
+                        confirmar: bool = False) -> Dict[str, Any]:
+    """Vuelve a leer de Catálogo UC los ramos indicados y actualiza el caché local.
+
+    Indica `siglas` (lista), `prefijo` (p. ej. 'IIC': también descubre ramos nuevos) o
+    `todo=true` (todo el catálogo, ~43.000 ramos: horas). Sin argumentos, informa el
+    estado del caché y de la actualización en curso.
+    Hasta 40 ramos se actualizan en la misma llamada (unos segundos). Para más, la
+    primera llamada solo estima cuánto tardará: díselo al usuario y, si acepta, vuelve a
+    llamar con `confirmar=true`; corre en segundo plano y su avance aparece en `datos`
+    de `consultar_catalogo` o llamando a esta herramienta sin argumentos.
+    Úsala solo si el usuario pide datos más recientes que los del caché.
+    """
+    global _refresh_job
+    siglas = [_code(s, "siglas", _SIGLA, "IIC2233") for s in (siglas or []) if s.strip()]
+    prefijo = _code(prefijo, "prefijo", _SIGLA, "IIC") if prefijo.strip() else ""
+    if sum(map(bool, (siglas, prefijo, todo))) > 1:
+        raise ToolError("Indica solo una de `siglas`, `prefijo` o `todo`.")
+    if not (siglas or prefijo or todo):
+        return {"datos": _cache_info()}
+    if _refresh_job is not None and not _refresh_job.fin:
+        return {"aviso": "Ya hay una actualización en curso; espera a que termine.", "datos": _cache_info()}
+
+    alcance = "todo el catálogo" if todo else (f"prefijo {prefijo}" if prefijo else f"{len(siglas)} ramos")
+    job = refresh_catalogo.Refresh(_cache(), _CATALOG, alcance, siglas,
+                                   prefijo=None if siglas else prefijo)
+    if job.total <= _SYNC_REFRESH and not todo:
+        return {**job.run().status(), "datos": _cache().stats()}
+    if not confirmar:
+        minutes = refresh_catalogo.estimate_seconds(job.total, 1000 if todo else 1) / 60
+        return {"requiere_confirmacion": True, "alcance": alcance, "ramos": job.total,
+                "minutos_estimados": round(minutes, 1), "datos": _cache().stats(),
+                "mensaje": "Pregunta al usuario si quiere esperar ese tiempo (sigue usando el caché "
+                           "mientras tanto) y, si acepta, llama de nuevo con confirmar=true."}
+    _refresh_job = job.start()
+    return {"iniciada": True, **job.status()}
+
+
+_RECETA_TOOLS = ("listar_recetas", "guardar_receta", "ejecutar_receta")
+_RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True}):
+- from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas),
+  .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas que `consultar_catalogo`.
+- from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
+  -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
+- from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,
+  restricciones, equivalencias) = get_requirements(cfg, sigla).
+- from bc_scraper.scraper.programs import get_program: HTML del programa = get_program(cfg, sigla).
+- from bc_scraper.scraper.search import bc_search, bc_periods: bc_periods(cfg) -> periodos;
+  bc_search(cfg, sigla_o_prefijo, periodo, nrc=False) -> secciones [{nrc, initials, section, name,
+  teachers, campus, credits, total_quota, available_quota, school, format, schedule, ...}];
+  from bc_scraper.actions.collect import build_section: build_section(s, {})["schedule"] da el
+  horario como {dia+modulo: [tipo, sala]}.
+- from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) (suele pedir cookies).
+- from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
+  listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
+  = discover(cfg, prefijo), listos para upsert.
+- La biblioteca estándar de Python y requests (solo hacia *.uc.cl)."""
+
+
+@server.tool(title="Listar recetas", annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
+def listar_recetas(nombre: str = "") -> Dict[str, Any]:
+    """Recetas guardadas en este computador: scripts Python sobre buscacursos-dl que ya
+    respondieron preguntas antes. Sin `nombre`, lista nombre y descripción de cada una;
+    con `nombre`, devuelve su código. Revísalas antes de escribir una receta nueva."""
+    try:
+        if nombre.strip():
+            return {"nombre": nombre.strip(), "codigo": recetas.read(nombre.strip())}
+        return {"carpeta": str(recetas.directory()), "recetas": recetas.listing()}
+    except (ValueError, OSError) as err:
+        raise ToolError(str(err)) from err
+
+
+@server.tool(title="Guardar receta",
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                         idempotent_hint=True, open_world_hint=False))
+def guardar_receta(nombre: str, codigo: str, reemplazar: bool = False) -> Dict[str, Any]:
+    """Guarda un script Python como receta para reusarlo con `ejecutar_receta(nombre=...)`.
+
+    `nombre`: minúsculas, dígitos y _ (p. ej. 'ramos_que_piden'). Empieza el código con un
+    docstring de una línea que diga qué responde: es la descripción en `listar_recetas`.
+    Recibe sus parámetros por sys.argv. Guarda solo recetas que ya funcionaron y que
+    sirvan para otras preguntas parecidas. Para cambiar una existente usa `reemplazar=true`.
+    """
+    try:
+        path = recetas.save(nombre.strip(), codigo, replace=reemplazar)
+    except SyntaxError as err:
+        raise ToolError(f"La receta no compila: {err}") from err
+    except (ValueError, OSError) as err:
+        raise ToolError(str(err)) from err
+    return {"guardada": nombre.strip(), "archivo": str(path), "descripcion": recetas.describe(codigo)}
+
+
+_EJECUTAR_RECETA_DOC = inspect.cleandoc("""Corre una receta guardada (`nombre`) o código Python suelto (`codigo`) que usa
+    buscacursos-dl, y devuelve lo que imprime. Úsala cuando ninguna otra herramienta
+    responda la pregunta, p. ej. cruzar datos de varios ramos o periodos.
+
+    Límites: solo puede conectarse a sitios de la UC (*.uc.cl), no puede lanzar otros
+    programas y solo escribe en su carpeta de trabajo (allí puede dejar archivos, p. ej.
+    un CSV) o en el caché del catálogo. No intentes saltarte estos límites ni usar otras
+    fuentes: si algo no se puede hacer con buscacursos-dl, díselo al usuario. Imprime solo
+    lo necesario (la salida se corta a 20.000 caracteres). `argumentos` llega en sys.argv[1:].
+    `segundos`: tiempo máximo (hasta 600). Si sirvió y es reusable, guárdala con
+    `guardar_receta`.
+    """) + "\n\n" + _RECETA_HELPERS
+
+
+@server.tool(title="Ejecutar receta", description=_EJECUTAR_RECETA_DOC,
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                         idempotent_hint=False, open_world_hint=True))
+def ejecutar_receta(nombre: str = "", codigo: str = "", argumentos: Optional[List[str]] = None,
+                    segundos: int = 120) -> Dict[str, Any]:
+    global _cache_instance
+    if bool(nombre.strip()) == bool(codigo.strip()):
+        raise ToolError("Indica `nombre` (receta guardada) o `codigo` (script suelto), uno de los dos.")
+    before = recetas.cache_stamp()
+    try:
+        result = recetas.run(name=nombre.strip() or None, code=codigo if codigo.strip() else None,
+                             args=argumentos or (), seconds=segundos)
+    except SyntaxError as err:
+        raise ToolError(f"El código no compila: {err}") from err
+    except (ValueError, OSError) as err:
+        raise ToolError(str(err)) from err
+    if recetas.cache_stamp() != before:  # la receta actualizó el caché: se vuelve a cargar
+        with _cache_lock:
+            _cache_instance = None
+    return result
+
+
+@server.tool(title="Actualizar la extensión",
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+                                         idempotent_hint=True, open_world_hint=True))
+def actualizar_extension() -> Dict[str, Any]:
+    """Revisa ahora mismo si el repositorio de buscacursos-dl tiene una versión más nueva
+    y, si la hay, la descarga y la deja lista. La nueva versión se usa al reiniciar Claude
+    (o al reconectar el servidor). Sin esto se revisa sola una vez al día. Úsala cuando el
+    usuario pida actualizar buscacursos o pregunte qué versión tiene."""
+    return updater.check(force=True)
 
 
 @server.tool(title="Obtener programa", annotations=_READ_ONLY)
@@ -265,6 +504,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         server.run("stdio")
         return
 
+    # Por HTTP el servidor atiende a otros: no corre código ajeno en esta máquina.
+    for name in (*_RECETA_TOOLS, "actualizar_extension"):
+        server.remove_tool(name)
     security = None
     if args.allowed_host:
         from mcp.server.transport_security import TransportSecuritySettings

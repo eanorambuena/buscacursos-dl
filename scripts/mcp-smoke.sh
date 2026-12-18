@@ -29,10 +29,13 @@ echo "OK  initialize ($((SECONDS - start)) s, incluye la instalación)"
 send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
 send '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 tools=$(read_id 2) || fail "sin respuesta a tools/list"
-for t in listar_periodos buscar_secciones buscar_en_catalogo obtener_requisitos obtener_programa obtener_vacantes; do
+TOOLS="listar_periodos buscar_secciones buscar_en_catalogo obtener_requisitos consultar_catalogo
+  actualizar_catalogo listar_recetas guardar_receta ejecutar_receta actualizar_extension obtener_programa
+  obtener_vacantes"
+for t in $TOOLS; do
   [[ $tools == *"\"$t\""* ]] || fail "falta la herramienta $t"
 done
-echo "OK  tools/list: 6 herramientas"
+echo "OK  tools/list: $(wc -w <<<"$TOOLS") herramientas"
 
 send '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"listar_periodos","arguments":{}}}'
 periods=$(read_id 3) || fail "sin respuesta a listar_periodos"
@@ -51,9 +54,23 @@ cat=$(read_id 5) || fail "sin respuesta a buscar_en_catalogo"
 [[ $cat =~ \\\"total\\\":\ [1-9] ]] || fail "buscar_en_catalogo con tildes falló: ${cat:0:300}"
 echo "OK  buscar_en_catalogo('programación avanzada') con tildes"
 
+# La pregunta inversa sale de la foto del catálogo que viene en el paquete.
+send '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"consultar_catalogo","arguments":{"sql":"SELECT COUNT(*) FROM requisitos WHERE requiere = '"'"'MAT1610'"'"'"}}}'
+inv=$(read_id 6) || fail "sin respuesta a consultar_catalogo"
+count='filas\\": \[(\\n| )*\[(\\n| )*[1-9]'   # el JSON viene indentado: \n literales
+[[ $inv =~ $count ]] || fail "consultar_catalogo no encontró ramos que piden MAT1610: ${inv:0:300}"
+echo "OK  consultar_catalogo: ramos que piden MAT1610, sin consultar a la UC"
+
+# Una receta corre aislada en otro proceso: puede consultar la UC, no otros sitios.
+code='import requests\nprint(requests.get(\"https://catalogo.uc.cl/\", timeout=30).status_code)\ntry:\n    requests.get(\"https://example.com/\", timeout=10)\n    print(\"FUERA\")\nexcept Exception:\n    print(\"bloqueado\")'
+send '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ejecutar_receta","arguments":{"codigo":"'"$code"'","segundos":90}}}'
+rec=$(read_id 7) || fail "sin respuesta a ejecutar_receta"
+[[ $rec == *bloqueado* && $rec != *FUERA* && $rec =~ codigo_salida\\\":\ 0 ]] || fail "ejecutar_receta falló: ${rec:0:500}"
+echo "OK  ejecutar_receta: consulta la UC y no puede salir a otros sitios"
+
 pid=$SRV_PID
 exec {SRV[1]}>&-   # cerrar stdin: el servidor debe terminar limpio
 wait "$pid"; rc=$?
 (( rc == 0 )) || fail "el servidor terminó con código $rc al cerrar stdin"
-grep -E "^ *(Installed [0-9]+ package|Using CPython|Installed Python)" "$LOG" | sed 's/^/uv: /'   # qué Python y paquetes instaló uv
+grep -E "^ *(Installed [0-9]+ package|Using CPython|Installed Python|Downloaded cpython)" "$LOG" | sed 's/^/uv: /'   # qué Python y paquetes instaló uv
 echo "LISTO: el servidor MCP funciona en esta máquina"

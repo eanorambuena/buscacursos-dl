@@ -66,7 +66,7 @@ jobs:
         env:
           UV_CACHE_DIR: ${{ runner.temp }}/limpio-plugin/cache
           UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-plugin/python
-        run: scripts/mcp-smoke.sh uvx --from "$SOURCE_ZIP" buscacursos-mcp
+        run: scripts/mcp-smoke.sh uvx --python 3.12 --from "$SOURCE_ZIP" buscacursos-mcp
 
       - name: Armar la extensión .mcpb
         run: |

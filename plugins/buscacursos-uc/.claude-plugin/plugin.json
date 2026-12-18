@@ -1,6 +1,6 @@
 {
   "name": "buscacursos-uc",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la Pontificia Universidad Católica de Chile.",
   "author": {
     "name": "eanorambuena",
@@ -29,6 +29,7 @@
     "hosts": [
       "github.com",
       "codeload.github.com",
+      "raw.githubusercontent.com",
       "pypi.org",
       "files.pythonhosted.org",
       "releases.astral.sh",

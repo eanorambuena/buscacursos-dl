@@ -44,7 +44,12 @@ Problemas encontrados al probar en vivo (diciembre 2026):
  │ main.py          (CLI, JSON) │──▶│ bc_scraper/actions               │
  │ bc_scraper/mcp_server.py     │──▶│   build_course / build_section   │
  │   (MCP: stdio o HTTP)        │   │   process_schedule, Collect*     │
- └──────────────────────────────┘   ├──────────────────────────────────┤
+ │ bc_scraper/launcher.py       │   │   refresh_catalogo (SWR)         │
+ │   (elige la copia del código)│   ├──────────────────────────────────┤
+ └──────────────────────────────┘   │ catalog_cache (SQLite en memoria)│
+                                    │ recetas + sandbox (PEP 578)      │
+                                    │ updater (solo bc_scraper/)       │
+                                    ├──────────────────────────────────┤
                                     │ bc_scraper/scraper (infra)       │
                                     │   bc_search, bc_periods,         │
                                     │   catalogo_search, requirements, │
@@ -57,7 +62,9 @@ Problemas encontrados al probar en vivo (diciembre 2026):
 - **Regla de dependencia:** el servidor MCP depende del núcleo y el núcleo no sabe que existe MCP. `main.py` no cambió.
 - **Un solo esquema:** `build_course`/`build_section` producen el mismo formato que documenta el README. El MCP solo quita campos pesados (`req`, `program`, …) que se piden aparte.
 - **El servidor no hace scraping:** cada herramienta son unas 5–15 líneas que validan la entrada, llaman al scraper vía `_scrape()` y traducen las fallas a `ToolError` con un mensaje accionable.
-- **Caché:** el catálogo, los requisitos y los programas se cachean en memoria por proceso; las secciones, vacantes y periodos siempre se consultan frescos. No se escribe `.requestcache` desde el MCP.
+- **Caché del catálogo (*stale-while-revalidate*):** el paquete trae `bc_scraper/data/catalogo.jsonl.gz` (todos los ramos de Catálogo UC con requisitos y la fecha en que se leyeron, armado con `scripts/build_catalog_seed.py`). Al iniciar se carga en un SQLite en memoria junto con lo que el usuario ya refrescó (`catalogo.jsonl` en su carpeta de caché, `BC_CACHE_DIR`). `obtener_requisitos` y `buscar_en_catalogo` consultan en vivo y guardan lo que leen; si la UC no responde, devuelven lo guardado con su fecha. `consultar_catalogo` responde preguntas sobre muchos ramos (inversas, conteos, filtros) con SQL de solo lectura sobre el caché, sin tocar la red, e informa la fecha de los datos; `actualizar_catalogo` estima cuánto tardaría refrescar y lo hace si el usuario lo pide. Las secciones, vacantes y periodos siempre se consultan frescos. No se escribe `.requestcache` desde el MCP.
+- **Recetas:** para preguntas que ninguna herramienta cubre, Claude puede escribir un script que use `bc_scraper`, correrlo (`ejecutar_receta`) y guardarlo (`guardar_receta`). Corre en otro proceso (`python -I`) con audit hooks ([PEP 578](https://peps.python.org/pep-0578/)) que solo permiten conectarse a `*.uc.cl`, impiden lanzar procesos, cargar código nativo y escribir fuera de la carpeta de recetas y del caché, y lo cortan por tiempo. Es una barrera contra errores y descuidos del modelo dentro de Python, no un sandbox del sistema operativo.
+- **Autoactualización:** `launcher.py` es el punto de entrada. Usa la copia más nueva de `bc_scraper` descargada en `<caché>/codigo/<versión>/` que no esté marcada como fallida, y si no importa la marca y prueba la siguiente (al final, la del paquete instalado). Una vez al día, en un hilo aparte, `updater.py` lee `__version__` de `main` en raw.githubusercontent.com; si es mayor, baja el zip de codeload.github.com, extrae solo `bc_scraper/` (sin rutas raras ni ejecutables), verifica que importe en otro proceso y queda para el siguiente inicio. `actualizar_extension` (y el comando `/buscacursos-update` del plugin) fuerzan esa revisión. Las dependencias no se actualizan así: una versión que necesite otras se publica como extensión nueva. `BC_AUTOUPDATE=0` lo desactiva, y en modo HTTP no se usa.
 - **stdout limpio:** en stdio, stdout es el canal del protocolo; todo el logging va a stderr.
 
 ## 4. Diseño de las herramientas
@@ -66,14 +73,14 @@ Basado en [Writing effective tools for agents](https://www.anthropic.com/enginee
 
 | Principio | Cómo se aplica |
 |---|---|
-| Pocas herramientas, alineadas con tareas reales | 6 herramientas que responden preguntas de estudiantes, en vez de exponer los 5 endpoints crudos |
+| Pocas herramientas, alineadas con tareas reales | 12 herramientas: 6 que responden preguntas de estudiantes (en vez de exponer los 5 endpoints crudos), 2 sobre el caché, 3 de recetas y 1 de actualización |
 | Nombres sin ambigüedad, en el idioma del dominio | `buscar_secciones`, `obtener_requisitos`; parámetros `sigla`, `nrc`, `periodo` |
 | Valores por defecto sensatos | `periodo` omitido = periodo actual (leído de Buscacursos, no hardcodeado) |
 | Entradas validadas | Siglas, NRC y periodos se validan con expresiones regulares antes de armar URLs; vacío o con caracteres raros → error que muestra un ejemplo |
 | Respuestas acotadas | `limite` en `buscar_secciones` (30 por defecto) y `buscar_en_catalogo` (50), máx. 200, con `truncado: true`; requisitos y programa van por separado para no inflar cada búsqueda (Claude Code avisa sobre 10 mil tokens) |
 | Errores accionables | "Buscacursos ya no ofrece el periodo 2024-1. Periodos disponibles: 2026-3, 2026-2, 2026-1."; "La sigla ZZZ9999 no existe en Catálogo UC; búscala con `buscar_en_catalogo`." |
 | Contexto del dominio una sola vez | Las `instructions` del servidor explican siglas, periodos (3 = TAV) y el formato de horario `l3` |
-| Anotaciones | Todas con `readOnlyHint: true` y `openWorldHint: true`, así el cliente sabe que son seguras |
+| Anotaciones | Las de consulta llevan `readOnlyHint: true` (que guarden lo leído en el caché es un detalle interno); `actualizar_catalogo`, `guardar_receta`, `ejecutar_receta` y `actualizar_extension` no, para que el cliente pueda pedir confirmación |
 | Salida estructurada | Los tipos de retorno generan `outputSchema`; el cliente recibe JSON validado además del texto |
 | Latencia | Las herramientas usan 2 intentos con timeout de 15 s (la CLI sigue con 10 intentos y 30 s). Lo normal es responder en pocos segundos. Si la UC no responde, una herramienta puede tardar minutos: `buscar_secciones` encadena hasta 4 requests más una pausa de 5 s, y el timeout de `requests` limita cada conexión y cada lectura, no la respuesta completa. Algunos clientes cortan antes (el SDK de TypeScript usa 60 s por defecto); en ese caso el error es del cliente y basta reintentar |
 | Privacidad | `BC_COOKIES` solo se envía a Buscacursos (no a Catálogo UC) y nunca se registra en los logs |
@@ -82,7 +89,10 @@ Basado en [Writing effective tools for agents](https://www.anthropic.com/enginee
 
 Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 
-- `initialize` y `list_tools`: 6 herramientas, todas con `outputSchema` y anotaciones.
+- `initialize` y `list_tools`: 12 herramientas, todas con `outputSchema` y anotaciones.
+- `consultar_catalogo("SELECT … FROM requisitos WHERE requiere = 'MAT1610'")` → los 17 ramos vigentes que piden MAT1610 en milisegundos, con fecha; contrastados uno a uno con `obtener_requisitos` en vivo (EYP1016, ICE1514, MAT1620, …).
+- `ejecutar_receta` con un script que pide catalogo.uc.cl (OK) y example.com (bloqueado).
+- `actualizar_extension` contra GitHub y, en pruebas, contra zips falsos: versión igual, nueva, zip roto, rutas con `..` y copia que no importa.
 - `listar_periodos` → `2026-3` (actual), `2026-2`, `2026-1`.
 - `buscar_secciones(sigla="IIC")` → secciones con el horario ya decodificado; `sigla="iic2233"` se normaliza.
 - `buscar_secciones(periodo="2024-1")` → error que lista los periodos válidos.
@@ -92,20 +102,20 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 39 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 53 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 
-`scripts/mcp-smoke.sh <comando>` habla MCP por stdio usando solo bash: `initialize`, `tools/list`, `listar_periodos`, `obtener_requisitos("IIC2233")` y una búsqueda con tildes, para comprobar UTF-8 en Windows. Se corrió así:
+`scripts/mcp-smoke.sh <comando>` habla MCP por stdio usando solo bash: `initialize`, `tools/list`, `listar_periodos`, `obtener_requisitos("IIC2233")`, una búsqueda con tildes (para comprobar UTF-8 en Windows), una consulta inversa al caché y una receta que intenta salir de la UC. Se corrió así:
 
-| Entorno | Plugin (`uvx --from <zip de GitHub>`) | Extensión `.mcpb` (`uv run --directory <ext> server.py`) |
+| Entorno | Plugin (`uvx --python 3.12 --from <zip de GitHub>`) | Extensión `.mcpb` (`uv run --directory <ext> server.py`) |
 |---|---|---|
 | Debian sin Python, sin git, sin uv | falla: `uvx: command not found` (uv es el único requisito) | n/a (lo pone Claude Desktop) |
-| Debian sin Python ni git, con solo uv | OK (uv bajó CPython 3.15) | OK |
+| Debian sin Python ni git, con solo uv | OK (uv bajó su Python por defecto) | OK |
 | GitHub Actions `windows-latest`, uv con el instalador oficial, `UV_PYTHON_PREFERENCE=only-managed` y caché de uv y Pythons vacíos en cada paso | OK (uv bajó su Python por defecto) | OK |
 | GitHub Actions `ubuntu-latest` y `macos-latest`, igual | OK | OK |
 
-Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (de 12 MB a menos de 200 kB). La extensión `.mcpb` lleva un `uv.lock` generado al armarla, y un `.python-version` (3.12), así que fija las versiones de las dependencias y de Python (si no, uv tomaría el Python más nuevo, para el que quizá no hay wheels de `pywin32`), y sus archivos van con LF aunque se arme en Windows; el plugin, en cambio, sigue `main` (ver paso siguiente 5). La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. Que Claude Desktop ponga uv para las extensiones de tipo `uv` (manifest 0.4) lo dice la especificación MCPB; aquí se probó el mismo comando, no la app.
+Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (de 12 MB a menos de 200 kB). La extensión `.mcpb` lleva un `uv.lock` generado al armarla, y un `.python-version` (3.12), así que fija las versiones de las dependencias y de Python (si no, uv tomaría el Python más nuevo, para el que quizá no hay wheels de `pywin32`), y sus archivos van con LF aunque se arme en Windows; el plugin fija Python 3.12 con `uvx --python 3.12` pero toma las dependencias más nuevas compatibles y el código de `main` (ver paso siguiente 5). La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. La extensión se probó además instalándola en Claude Desktop para Windows.
 
 ## 6. Pasos siguientes (en orden de valor/esfuerzo)
 
@@ -117,4 +127,4 @@ Se usa el zip de GitHub y no `git+https://…` para que el computador no necesit
    buscacursos-mcp --http --host 0.0.0.0 --port 8000 --allowed-host mcp.ejemplo.cl
    ```
    Pon HTTPS delante (Cloudflare Tunnel, Fly.io, Railway, …) y agrega `https://mcp.ejemplo.cl/mcp` en Settings → Connectors → Add custom connector. Sin autenticación, cualquiera con la URL puede usarlo; como solo lee datos públicos el riesgo es bajo, pero conviene limitar la tasa de llamadas. **No configures `BC_COOKIES` en un despliegue público sin autenticación**: cualquiera estaría consultando la UC con la sesión de quien entregó esas cookies.
-5. **Fijar versiones**: el plugin descarga el zip de `main`; tras publicar un tag `vX.Y.Z` conviene apuntarlo a ese tag (o a PyPI) para que una instalación no cambie sola.
+5. **Versiones**: el plugin descarga el zip de `main` y tanto el plugin como la extensión se autoactualizan desde `main`, así que `main` es el canal de publicación: lo que se mezcle ahí llega a todos en un día. Si se quiere un canal más lento, `updater.BRANCH` puede apuntar a una rama `estable`.
