@@ -5,9 +5,14 @@ Uso interno del servidor MCP (ver `recetas.py`):
 
 Los límites se aplican con un audit hook (PEP 578), que el script no puede quitar:
 - red: solo hosts *.uc.cl (también a través del proxy del sistema, si lo hay);
-- no se pueden lanzar otros programas, cargar librerías nativas ni usar ctypes;
+- no se pueden lanzar otros programas; solo se cargan los módulos nativos de una lista
+  blanca (_NATIVE_ALLOWED: los de la biblioteca estándar y las dependencias que
+  buscacursos-dl usa), así que no hay ctypes, cffi, tkinter, readline, curses, mmap,
+  dbm nativo ni _testinternalcapi;
 - solo se puede escribir en la carpeta de recetas, en la temporal y en el archivo del
-  caché del catálogo; no se pueden leer las carpetas personales del usuario.
+  caché del catálogo; no se pueden leer las carpetas personales del usuario ni, en
+  Linux, /proc de otros procesos; tampoco se puede cambiar de carpeta (os.chdir), para
+  que una ruta relativa no cambie de sentido entre la revisión y el uso.
 - nada que contenga código que corre fuera del sandbox (el paquete y las copias que
   baja el actualizador) se puede mover, borrar ni cambiar de permisos;
 - no se pueden crear enlaces, FIFOs ni nodos, usar dir_fd, ni cambiar archivos por su
@@ -17,7 +22,11 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
   abrir subintérpretes (no tienen el hook);
 - en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
-- tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
+- tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas): el gc se
+  pausa mientras corre el hook (un __del__ no puede correr dentro de él y subir por
+  f_back, que no tiene evento de auditoría), y signal.signal solo acepta SIG_DFL,
+  SIG_IGN y default_int_handler (un manejador en Python podría interrumpir el hook);
+- sys.remote_exec (3.14) y fcntl.ioctl están bloqueados.
 - conexiones locales solo a sockets TCP que la misma receta dejó escuchando (socketpair
   y asyncio en Windows). En Windows asyncio usa el loop con selectores: el de proactor se
   conecta por _overlapped, que no tiene eventos de auditoría.
@@ -33,7 +42,9 @@ al hook; en lo demás hay que pasar las rutas como str.
 
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
-hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
+hecho a propósito para escapar (cada revisión encontró caminos nuevos, y bytecode
+armado a mano puede saltarse lo que el intérprete no audita), y lo que no tiene evento
+de auditoría no se ve (p. ej., con
 un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host; uno que
 se conecta a una IP de la UC compartida con otros sitios (p. ej. un CDN) puede pedir otro
 sitio con su propio TLS (SNI) o su propio Host; y una conexión SQLite creada sin
@@ -42,6 +53,7 @@ autorizador puede volver a usar ATTACH). Por eso el cliente pide confirmación a
 ejecutar una receta.
 """
 import _imp
+import _signal
 import _socket
 import builtins
 import os
@@ -70,12 +82,38 @@ _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
                      # un subintérprete no tiene este hook (3.12; en 3.13+ no hay evento: ver install)
                      "cpython.PyInterpreterState_New",
                      # un enlace hace que lo que escribe el servidor (fuera del sandbox) caiga en otro lado
-                     "os.symlink", "os.link")
+                     "os.symlink", "os.link",
+                     # 3.14: hace que otro proceso de Python (el servidor) corra un archivo
+                     "sys.remote_exec",
+                     # TIOCSTI escribe en la terminal como si se tecleara
+                     "fcntl.ioctl",
+                     # el hook revisa las rutas relativas con la carpeta actual: no puede cambiar
+                     "os.chdir")
 # posix/nt ya están cargados (os los usa); volver a cargarlos traería mkfifo y mknod de vuelta.
 # _overlapped (Windows) conecta sockets sin eventos de auditoría.
 _BLOCKED_IMPORTS = frozenset({"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi",
                               "_xxsubinterpreters", "_interpreters", "posix", "nt", "_imp",
                               "_overlapped"})
+# Los únicos módulos nativos que se pueden cargar (de los que ya están cargados al
+# empezar, ninguno da algo peligroso): los que solo calculan o leen y escriben por las
+# funciones con eventos de auditoría. Fuera quedan, p. ej., _ctypes y _cffi_backend
+# (llaman a C), _tkinter (Tcl lanza programas y abre archivos), readline, _dbm y _gdbm
+# (escriben archivos sin evento), _testinternalcapi (subintérpretes), _signal (el
+# manejador original recibe el frame del hook), mmap, _curses y _posixsubprocess.
+_NATIVE_ALLOWED = frozenset({
+    "_abc", "_ast", "_asyncio", "_bisect", "_blake2", "_bz2", "_codecs", "_codecs_cn", "_codecs_hk",
+    "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv",
+    "_datetime", "_decimal", "_elementtree", "_functools", "_hashlib", "_heapq", "_hmac", "_io", "_json",
+    "_locale", "_lzma", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_queue", "_random",
+    "_sha1", "_sha2", "_sha256", "_sha3", "_sha512", "_socket", "_sqlite3", "_sre", "_ssl", "_stat",
+    "_statistics", "_string", "_struct", "_suggestions", "_symtable", "_sysconfig", "_thread", "_tokenize",
+    "_types", "_typing", "_uuid", "_warnings", "_weakref", "_zoneinfo", "_zstd", "array", "atexit",
+    "binascii", "cmath", "errno", "fcntl", "grp", "itertools", "math", "pwd", "pyexpat", "select",
+    "termios", "time", "unicodedata", "zlib",
+    "_scproxy",  # macOS: el proxy del sistema
+    "_winapi", "msvcrt", "winreg", "_wmi",  # Windows: subprocess, mimetypes, urllib y platform
+    # de las dependencias (requests y mcp)
+    "charset_normalizer.md", "charset_normalizer.cd", "pydantic_core._pydantic_core", "rpds.rpds"})
 _FRAME_ATTRS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"})
 _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
@@ -98,6 +136,7 @@ _FOLD_CASE = sys.platform == "darwin"  # normcase no cambia nada en macOS, pero 
 _WINDOWS = os.name == "nt"
 _HEX = "0123456789abcdefABCDEF"
 _FD = object()  # una ruta que es un descriptor de archivo
+_PRIVATE_SPACES: Tuple[Dict[str, Any], ...] = ()  # en el hook: sus globales y las de sus copias de os
 
 
 # Todo lo que sigue hasta install() corre dentro del hook, con una copia propia de builtins
@@ -216,6 +255,14 @@ def _make_hook(config: Dict[str, Any]) -> Any:
     sol_socket, so_type, sock_stream = config["so_type"]
     create_builtin = config["create_builtin"]  # el _imp.create_builtin original: solo lo tiene el hook
     namespace = config["namespace"]  # SimpleNamespace (en C): su .name no se puede cambiar
+    set_signal = config["signal"]  # el _signal.signal original: solo lo tiene el hook
+    default_handler = config["default_handler"]  # signal.default_int_handler (en C: no guarda el frame)
+    # El recolector de basura corre los __del__ de la receta donde se active, también aquí
+    # dentro; desde ahí (con un frame guardado de antes) se llega a los frames del hook por
+    # f_back, que no tiene evento de auditoría. Mientras algún hilo está en el hook, no corre.
+    gc_enabled, gc_disable, gc_enable = config["gc"]
+    gc_lock = config["lock"]()
+    gc_paused = [0, False]  # hilos dentro del hook, si estaba activo antes
     modules = config["modules"]  # el sys.modules que usa el import en C
     weak = config["weakref"]
     here = config["here"]
@@ -228,6 +275,15 @@ def _make_hook(config: Dict[str, Any]) -> Any:
 
     class Denied(Exception):  # aquí dentro: la receta no la alcanza ni la puede cambiar
         pass
+
+    class DeniedImport(Denied):  # sale como ImportError: lo que esperan los import opcionales
+        pass
+
+    class DeniedSignal(Denied):  # sale como ValueError: lo que espera asyncio si no hay señales
+        pass
+
+    def deny_import(name: Any) -> None:
+        raise DeniedImport(f"Bloqueado en recetas: importar {show(name)}.")
 
     def deny(what: str) -> None:
         raise Denied(f"Bloqueado en recetas: {what}. Las recetas solo consultan la UC "
@@ -295,14 +351,23 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             deny(f"leer {_decode(path)!r}")
 
     def sandbox_frame(tb: Any) -> bool:
+        """tb.tb_frame es un frame del hook: de este archivo o de una de sus copias de os
+        (que tienen el código de posixpath, pero globales propias)."""
         if type(tb) is not TracebackType:
             return False
         inside.reading = tb  # el evento que levanta tb.tb_frame aquí es del propio hook
         try:
-            name = tb.tb_frame.f_code.co_filename
+            frame = tb.tb_frame
         finally:
             inside.reading = None
-        return type(name) is str and name == here
+        name = frame.f_code.co_filename
+        if type(name) is str and name == here:
+            return True
+        scope = frame.f_globals
+        for space in _PRIVATE_SPACES:
+            if scope is space:
+                return True
+        return False
 
     def own_event(event: str, args: Tuple[Any, ...]) -> bool:
         """Un evento que levanta el propio hook (al resolver un nombre o leer una traza).
@@ -356,33 +421,63 @@ def _make_hook(config: Dict[str, Any]) -> Any:
         if len(args) != 2 or type(args[0]) is not str or type(args[1]) is not list:
             deny("_imp.create_builtin")
         name, box = args
-        if not import_allowed(name):
-            deny(f"importar {show(name)}")
+        if not import_allowed(name) or name not in _NATIVE_ALLOWED:
+            box.append(None)  # _create_builtin da ImportError
+            return
         try:
             module = create_builtin(namespace(name=name))
         except Exception:
             return  # _create_builtin avisa que no se pudo
         box.append(module)
 
+    def register_handler(args: Tuple[Any, ...]) -> None:
+        """_signal.signal (ver _set_signal): solo SIG_DFL, SIG_IGN o el manejador de siempre.
+        Una señal se atiende en cualquier punto, también dentro del hook, y el manejador
+        recibe ese frame (y desde el suyo se llega por f_back, que no tiene evento)."""
+        if len(args) != 3 or type(args[2]) is not list:
+            deny("signal.signal")
+        signum, handler, box = args
+        if type(handler) is not int and handler is not default_handler:
+            raise DeniedSignal("Bloqueado en recetas: instalar manejadores de señales.")
+        box.append(set_signal(signum, handler))
+
     def import_allowed(name: Any) -> bool:
         # Cualquier parte: un módulo nativo se inicia por el último nombre (x._ctypes es _ctypes).
         return type(name) is str and not any(part in _BLOCKED_IMPORTS for part in name.split("."))
 
-    def check_native(path: Any) -> None:
-        """_imp.create_dynamic: nada escrito por la receta (o que ella pueda cambiar)."""
+    def check_native(name: Any, path: Any) -> None:
+        """_imp.create_dynamic: un módulo de la lista, y nada escrito por la receta (o que
+        ella pueda cambiar)."""
         if path is None:
             return
+        if type(name) is not str or name not in _NATIVE_ALLOWED:
+            deny_import(name)
         if type(path) is not str and type(path) is not bytes:
             deny("cargar código nativo")
         full = _norm(path)
         if _under(full, writable_roots) or full in writable_files:
             deny(f"cargar código nativo desde {_decode(path)!r}")
 
+    def pause_gc() -> None:
+        with gc_lock:
+            if gc_paused[0] == 0:
+                gc_paused[1] = gc_enabled()
+                gc_disable()
+            gc_paused[0] += 1
+
+    def resume_gc() -> None:
+        with gc_lock:
+            gc_paused[0] -= 1
+            if gc_paused[0] == 0 and gc_paused[1]:
+                gc_enable()
+
     def hook(event: str, args: Tuple[Any, ...]) -> None:
         busy = getattr(inside, "active", False)
         if busy and own_event(event, args):
             return
         message = interrupted = None
+        kind = PermissionError
+        pause_gc()
         inside.active = True
         try:
             if busy and (event in _FRAME_EVENTS or (event == "object.__getattr__" and len(args) > 1 and
@@ -390,6 +485,10 @@ def _make_hook(config: Dict[str, Any]) -> Any:
                 # código de la receta corriendo mientras el hook revisa algo: sus frames tienen el estado
                 deny("inspeccionar el sandbox")
             check(event, args)
+        except DeniedImport as err:
+            message, kind = err.args[0], ImportError
+        except DeniedSignal as err:
+            message, kind = err.args[0], ValueError
         except Denied as err:
             message = err.args[0]
         except KeyboardInterrupt:
@@ -398,12 +497,13 @@ def _make_hook(config: Dict[str, Any]) -> Any:
             message = f"Bloqueado en recetas: no se pudo revisar {event}."
         finally:
             inside.active = busy
+            resume_gc()
         # Una excepción nueva, fuera del except: la traza no lleva los frames de lo que corrió
         # aquí dentro (ni de las copias de os), que tienen el estado del hook.
         if interrupted:
             raise KeyboardInterrupt
         if message is not None:
-            raise PermissionError(message)
+            raise kind(message)
 
     def check(event: str, args: Tuple[Any, ...]) -> None:
         if event.startswith(_BLOCKED_PREFIXES):
@@ -417,9 +517,11 @@ def _make_hook(config: Dict[str, Any]) -> Any:
                 args[0] in modules and modules[args[0]] is None
             if not import_allowed(args[0]) and not halted:
                 deny(f"importar {show(args[0])}")
-            check_native(native)
+            check_native(args[0], native)
         elif event == "bc_scraper.create_builtin":
             load_builtin(args)
+        elif event == "bc_scraper.signal":
+            register_handler(args)
         elif event == "object.__getattr__":
             if len(args) > 1 and type(args[1]) is str and args[1] == "tb_frame" and sandbox_frame(args[0]):
                 deny("inspeccionar el sandbox")
@@ -547,6 +649,7 @@ def _private_globals() -> Dict[str, Any]:
             private[key] = frozen.value(value)
     private["os"] = frozen.space(vars(os))
     private["__builtins__"] = frozen.builtins
+    private["_PRIVATE_SPACES"] = (private, *(vars(space) for space in list(frozen.spaces.values())))
     for key, value in here.items():
         if type(value) is FunctionType and value.__globals__ is here:
             copy = FunctionType(value.__code__, private, value.__name__, value.__defaults__, value.__closure__)
@@ -645,8 +748,27 @@ def _create_builtin(spec: Any) -> Any:
     box: list = []
     name = spec.name
     sys.audit("bc_scraper.create_builtin", name, box)
+    if box and box[0] is None:
+        raise ImportError(f"Bloqueado en recetas: importar {name!r}.", name=name)
     if not box:
         raise ImportError(f"no se pudo cargar el módulo {name!r}", name=name)
+    return box[0]
+
+
+def _gc_switches() -> Tuple[Any, Any, Any]:
+    """gc.isenabled, disable y enable para el hook; gc no queda en sys.modules (la receta
+    no lo puede importar)."""
+    loaded = "gc" in sys.modules
+    import gc
+    if not loaded:
+        del sys.modules["gc"]
+    return gc.isenabled, gc.disable, gc.enable
+
+
+def _set_signal(signalnum: Any, handler: Any) -> Any:
+    """_signal.signal: el original lo tiene solo el hook (ver register_handler)."""
+    box: list = []
+    sys.audit("bc_scraper.signal", signalnum, handler, box)
     return box[0]
 
 
@@ -711,6 +833,9 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
               "getsockopt": _socket.socket.getsockopt,
               "so_type": (_socket.SOL_SOCKET, _socket.SO_TYPE, _socket.SOCK_STREAM),
               "create_builtin": _imp.create_builtin, "namespace": SimpleNamespace, "modules": sys.modules,
+              "signal": _signal.signal,
+              "default_handler": _signal.default_int_handler,
+              "gc": _gc_switches(), "lock": threading.Lock,
               "weakref": weakref.ref, "local": threading.local, "here": _make_hook.__code__.co_filename}
     hook = _private_globals()["_make_hook"](config)
 
@@ -769,6 +894,7 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     if _WINDOWS:
         _selector_asyncio()
     _imp.create_builtin = _create_builtin
+    _signal.signal = _set_signal  # signal.signal lo llama
     sys.addaudithook(hook)
 
 
@@ -778,13 +904,15 @@ def main() -> None:
     script, *argv = sys.argv[1:]
     cache = default_dir()
     package_dir = Path(__file__).resolve().parent.parent
+    # Linux: en /proc está el entorno (con sus claves) del servidor que lanzó la receta.
+    proc = [Path("/proc")] if os.path.isdir("/proc/self") else []
     install(write_roots=[Path(script).resolve().parent, os.getcwd(), tempfile.gettempdir()],
             # el caché del catálogo: la carpeta (solo para crearla: contiene codigo/) y su archivo
             write_files=[cache, cache / "catalogo.jsonl"],
-            private=[Path.home(), cache],
+            private=[Path.home(), cache, *proc],
             protected=[cache / "codigo", package_dir],  # código que corre fuera del sandbox
             read_roots=[package_dir, sys.prefix, sys.base_prefix, sys.exec_prefix,
-                        *(p for p in sys.path if p)])
+                        *(p / "self" for p in proc), *(p for p in sys.path if p)])
     sys.argv = [script, *argv]
     runpy.run_path(script, run_name="__main__")
 

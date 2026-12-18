@@ -14,6 +14,7 @@ import datetime
 import gzip
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -117,6 +118,15 @@ def seed_records() -> Iterable[Dict[str, Any]]:
     with seed.open("rb") as raw, gzip.open(raw, "rt", encoding="utf-8") as lines:
         for line in lines:
             yield json.loads(line)
+
+
+def _json_value(value: Any) -> Any:
+    """Un valor de SQLite que se puede mandar como JSON: BLOB en hex, infinito como texto."""
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, float) and not math.isfinite(value):
+        return "Infinity" if value > 0 else "-Infinity" if value < 0 else "NaN"
+    return value
 
 
 class CatalogCache:
@@ -302,5 +312,5 @@ class CatalogCache:
                 cur.close()
             finally:
                 self._read_only = False
-        return {"columnas": columns, "filas": [list(r) for r in rows[:max_rows]],
+        return {"columnas": columns, "filas": [[_json_value(v) for v in r] for r in rows[:max_rows]],
                 "truncado": len(rows) > max_rows}

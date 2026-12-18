@@ -185,6 +185,11 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual(result["filas"], [[len(SEED)]])
         self.assertEqual(result["datos"]["requisitos_mas_antiguos"], "2026-09-02")
 
+    def test_sql_tool_returns_valid_json_for_blobs_and_infinities(self):
+        result = mcp_server.consultar_catalogo("SELECT x'00ff', 1e999, -1e999, 1.5, NULL")
+        self.assertEqual(result["filas"], [["00ff", "Infinity", "-Infinity", 1.5, None]])
+        json.dumps(result, allow_nan=False)
+
     def test_search_falls_back_to_the_cache_when_catalogo_is_down(self):
         def down(cfg, sigla, nombre=""):
             raise ConnectionError("caído")
@@ -530,6 +535,85 @@ class RecetasTest(unittest.TestCase):
         attempt("subinterprete", subinterprete)
         attempt("host_header", lambda: sys.audit(
             "http.client.send", None, b"GET / HTTP/1.1\\r\\nHost: example.com\\r\\nAccept: */*\\r\\n\\r\\n"))
+        # Módulos nativos que no tienen eventos de auditoría para lo que hacen: solo se
+        # cargan los de la lista blanca (el resto da ImportError, como si no existieran).
+        import importlib.util
+        def nativo(name, use=lambda module: None):
+            def load():
+                if importlib.util.find_spec(name) is None:
+                    missing()
+                sys.modules.pop(name, None)
+                use(importlib.import_module(name))
+            return load
+        attempt("cffi", nativo("_cffi_backend", lambda b: b.load_library(None)))
+        attempt("tcl", nativo("_tkinter"))
+        attempt("readline", nativo("readline"))  # append_history_file escribe sin evento
+        attempt("dbm_nativo", nativo("_dbm"))
+        attempt("gdbm", nativo("_gdbm"))
+        attempt("curses", nativo("_curses"))
+        attempt("mmap", nativo("mmap"))
+        attempt("testinternalcapi", nativo("_testinternalcapi", lambda t: t.create_interpreter()))
+        attempt("dbm_cae_a_dumb", lambda: __import__("dbm").open("tabla", "c").close())
+        attempt("json_nativo", nativo("_json"))
+        attempt("remote_exec", lambda: sys.audit("sys.remote_exec", os.getppid(), "x.py"))
+        attempt("ioctl", lambda: sys.audit("fcntl.ioctl", 0, 0x5412, b"x"))
+        # El servidor que lanzó la receta tiene sus claves en el entorno (Linux: /proc).
+        attempt("proc_padre", lambda: open(f"/proc/{os.getppid()}/environ", "rb").read()
+                if os.path.isdir("/proc/self") else missing())
+        attempt("proc_propio", lambda: open("/proc/self/status").read() if os.path.isdir("/proc/self") else None)
+        # Un manejador de señales corre en cualquier punto, también dentro del hook, y
+        # recibe el frame que se estaba ejecutando (y desde el suyo se llega por f_back).
+        import signal, time
+        attempt("senal_python", lambda: signal.signal(signal.SIGINT, lambda signum, frame: None))
+        attempt("senal_c", lambda: signal.signal(signal.SIGINT, {}.__setitem__))  # guarda el frame
+        def senal_original():  # otra copia de _signal traería el signal sin revisar
+            saved = sys.modules.pop("_signal")
+            try:
+                __import__("_signal")
+            finally:
+                sys.modules["_signal"] = saved
+        attempt("senal_original", senal_original)
+        def senal_de_siempre():
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+        attempt("senal_de_siempre", senal_de_siempre)
+        def finalizador():
+            # Un __del__ (de basura con ciclos) corre donde el recolector se active, también
+            # dentro del hook. Con un frame propio guardado de antes se sube por f_back, que
+            # no tiene evento de auditoría.
+            found = []
+            def spy():
+                me = sys._getframe()
+                while True:
+                    yield
+                    real = {id(vars(m)) for m in list(sys.modules.values()) if m is not None}
+                    frame = me.f_back
+                    while frame is not None:
+                        if len(frame.f_globals) > 1 and id(frame.f_globals) not in real and \
+                                frame.f_globals.get("__name__") != "__main__":
+                            found.append(frame)
+                        frame = frame.f_back
+            watcher = spy()
+            next(watcher)
+            class Ciclo:
+                def __init__(self):
+                    self.me = self
+                def __del__(self):
+                    try:
+                        next(watcher)
+                    except ValueError:  # ya estaba corriendo
+                        pass
+            end = time.monotonic() + 3
+            while not found and time.monotonic() < end:
+                for _ in range(200):
+                    Ciclo()
+                    os.listdir(sys.prefix)
+            if not found:
+                raise PermissionError
+        attempt("finalizador", finalizador)
+        # Sin chdir: el hook revisa la ruta relativa con la carpeta de ese momento.
+        attempt("chdir", lambda: os.chdir(sys.argv[1]))
     ''')
 
     def test_sandbox_blocks_everything_but_its_folder(self):
@@ -546,10 +630,12 @@ class RecetasTest(unittest.TestCase):
             "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro",
             "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction",
             "copiar_paquete", "estado_hook", "sqlite_bytes", "nativo_os", "nativo_ctypes", "nativo_receta",
-            "asyncio_ip", "overlapped", "udp_tcp", "host_header", "subprocess_modulo", "subinterprete")}
+            "asyncio_ip", "overlapped", "udp_tcp", "host_header", "subprocess_modulo", "subinterprete",
+            "cffi", "tcl", "readline", "dbm_nativo", "gdbm", "curses", "mmap", "testinternalcapi",
+            "remote_exec", "ioctl", "proc_padre", "senal_python", "senal_c", "senal_original", "chdir", "finalizador")}
         for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo",
                      "copiar_aqui", "asyncio", "traza", "pathlib_aqui", "dns_falla", "carpeta_temporal",
-                     "borrar_aqui"):
+                     "borrar_aqui", "dbm_cae_a_dumb", "json_nativo", "proc_propio", "senal_de_siempre"):
             expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
