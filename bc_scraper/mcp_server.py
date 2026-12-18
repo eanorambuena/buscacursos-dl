@@ -309,8 +309,9 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
       WHERE q.requiere = 'MAT1610' AND r.vigente = 1
     - equivalencias(sigla, equivalente): una fila por sigla equivalente.
 
-    Si hay más de `limite` filas (máximo 200) o la respuesta pasa de 200 mil caracteres,
-    se corta y `truncado` es true: agrega filtros, ORDER BY o un COUNT(*). Si el usuario quiere datos más
+    Si hay más de `limite` filas (máximo 200) o las filas pasan de 80 mil caracteres en
+    JSON, se corta y `truncado` es true (con un `aviso` si fue por tamaño): agrega
+    filtros, ORDER BY o un COUNT(*), o pide menos columnas. Si el usuario quiere datos más
     recientes, ofrécele `actualizar_catalogo`.
     """
     try:
@@ -431,8 +432,9 @@ _EJECUTAR_RECETA_DOC = inspect.cleandoc("""Corre una receta guardada (`nombre`) 
     Límites: solo puede conectarse a sitios de la UC (*.uc.cl), no puede lanzar otros
     programas y solo escribe en `salidas/` dentro de la carpeta de recetas (su carpeta
     actual: ahí puede dejar archivos, p. ej. un CSV), en la temporal o en el caché del
-    catálogo; las recetas guardadas no se pueden cambiar desde una receta. No intentes saltarte estos límites ni usar otras
-    fuentes: si algo no se puede hacer con buscacursos-dl, díselo al usuario. Imprime solo
+    catálogo; las recetas guardadas no se pueden cambiar desde una receta. No intentes
+    saltarte estos límites ni usar otras fuentes: si algo no se puede hacer con
+    buscacursos-dl, díselo al usuario. Imprime solo
     lo necesario (la salida se corta a 20.000 caracteres). `argumentos` llega en sys.argv[1:].
     `segundos`: tiempo máximo (hasta 600). Si sirvió y es reusable, guárdala con
     `guardar_receta`.

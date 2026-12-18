@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ atexit.register(shutil.rmtree, _CACHE, True)
 os.environ["BC_CACHE_DIR"] = str(_CACHE)
 
 from bc_scraper import __version__, mcp_server, recetas, updater  # noqa: E402
-from bc_scraper.catalog_cache import CatalogCache  # noqa: E402
+from bc_scraper.catalog_cache import _MAX_CHARS, CatalogCache  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -89,12 +90,38 @@ class CatalogCacheTest(unittest.TestCase):
     def test_caps_the_size_of_the_answer(self):
         # Una sola fila puede ser enorme (group_concat de todos los nombres): no llena el contexto.
         cache, _ = _fresh_cache()
-        big = cache.query("SELECT zeroblob(150000) UNION ALL SELECT zeroblob(10)", 10)
+        big = cache.query(f"SELECT zeroblob({_MAX_CHARS}) UNION ALL SELECT zeroblob(10)", 10)
         self.assertEqual((big["filas"], big["truncado"]), ([], True))
         self.assertIn("caracteres", big["aviso"])
         small = cache.query("SELECT zeroblob(10)", 10)
         self.assertEqual((small["filas"], small["truncado"]), ([["00" * 10]], False))
         self.assertNotIn("aviso", small)
+
+    def test_the_cap_counts_json_and_stops_reading(self):
+        cache, _ = _fresh_cache()
+        # 3/4 del tope en comillas, pero el doble en JSON (cada una sale como \").
+        quotes = cache.query(f"SELECT replace(hex(zeroblob({_MAX_CHARS * 3 // 8})), '0', '\"')", 10)
+        self.assertEqual((quotes["filas"], quotes["truncado"]), ([], True))
+        # Las filas se leen de a una: pasado el tope no se calculan las demás.
+        calls = []
+        cache._db.create_function("contar", 1, lambda n: calls.append(n) or n)
+        many = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 200) "
+                           f"SELECT contar(n), zeroblob({_MAX_CHARS // 4}) FROM c", 200)
+        self.assertEqual((len(many["filas"]), many["truncado"]), (1, True))
+        self.assertLessEqual(len(calls), 3)
+
+    def test_a_huge_value_stops_the_query_instead_of_filling_memory(self):
+        cache, _ = _fresh_cache()
+        # zeroblob no reserva memoria: pasa del límite de SQLite (1000 millones) en toda versión.
+        queries = ["SELECT 1, zeroblob(2000000000)"]
+        if hasattr(sqlite3.Connection, "setlimit"):  # 3.11+: la caché baja el límite a 10 millones
+            queries.append("SELECT length(hex(zeroblob(6000000)))")
+        for sql in queries:
+            answer = cache.query(sql, 5)
+            self.assertEqual((answer["filas"], answer["truncado"]), ([], True), sql)
+            self.assertIn("millones de caracteres", answer["aviso"])
+        # Después de una consulta cortada, la caché sigue respondiendo normal.
+        self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
     def test_a_newer_seed_beats_older_user_data(self):
         # El usuario leyó MAT1620 en octubre; la versión siguiente trae una foto de diciembre.
@@ -871,31 +898,37 @@ class RecetasTest(unittest.TestCase):
     def test_python_under_a_writable_folder_stays_read_only(self):
         # Un entorno (o la caché de uv) dentro de la carpeta temporal: la receta no lo
         # cambia (lo usa el servidor, fuera del sandbox), y por eso sus módulos nativos cargan.
+        homes = [where for where in ("prefix", "base_prefix") if os.access(getattr(sys, where), os.W_OK)]
+        if not homes:
+            self.skipTest("este Python no se puede escribir: el sistema ya lo protege")
         code = textwrap.dedent('''
-            import importlib, importlib.machinery, importlib.util, os, sys
+            import importlib, importlib.machinery, os, sys
             sys.path.insert(0, sys.argv[1])
             from bc_scraper import sandbox
+            homes = [os.path.realpath(p) for p in (sys.prefix, sys.base_prefix)]
+            # Un módulo nativo de la lista que esté dentro de este Python (un venv de uv
+            # trae pydantic_core), buscado en disco sin importarlo antes del sandbox.
             native = None
             for name in sorted(sandbox._NATIVE_ALLOWED):
-                if "." in name or name in sys.modules:
-                    continue
-                spec = importlib.util.find_spec(name)
-                if spec is not None and (spec.origin or "").endswith(tuple(importlib.machinery.EXTENSION_SUFFIXES)):
-                    native = name
-                    break
-            homes = {os.path.dirname(os.path.realpath(p)) for p in (sys.prefix, sys.base_prefix)}
-            sandbox.install(write_roots=sorted(homes))
+                for entry in sys.path:
+                    entry = os.path.realpath(entry or ".")
+                    if not any(entry == h or entry.startswith(h + os.sep) for h in homes):
+                        continue
+                    base = os.path.join(entry, *name.split("."))
+                    if any(os.path.isfile(base + suffix) for suffix in importlib.machinery.EXTENSION_SUFFIXES):
+                        native = native or name
+            sandbox.install(write_roots=sorted({os.path.dirname(h) for h in homes}))
             try:
                 importlib.import_module(native) if native else None
                 print("nativo", "ok" if native else "ninguno")
             except Exception as err:
-                print("nativo", type(err).__name__)
+                print("nativo", type(err).__name__, err)
             for where in ("prefix", "base_prefix"):
                 try:
                     open(os.path.join(getattr(sys, where), "intruso_bc.txt"), "w").close()
                     print(where, "permitido")
-                except PermissionError:
-                    print(where, "bloqueado")
+                except PermissionError as err:
+                    print(where, "bloqueado" if "Bloqueado en recetas" in str(err) else f"sistema: {err}")
         ''')
         done = subprocess.run([sys.executable, "-I", "-c", code, str(ROOT)], capture_output=True,
                               text=True, timeout=120, cwd=tempfile.gettempdir())
@@ -903,8 +936,11 @@ class RecetasTest(unittest.TestCase):
             Path(where, "intruso_bc.txt").unlink(missing_ok=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         verdicts = dict(line.split(" ", 1) for line in done.stdout.splitlines())
-        self.assertIn(verdicts.pop("nativo"), {"ok", "ninguno"})
-        self.assertEqual(verdicts, {"prefix": "bloqueado", "base_prefix": "bloqueado"})
+        native = verdicts.pop("nativo")
+        self.assertEqual({where: verdicts[where] for where in homes}, {where: "bloqueado" for where in homes})
+        if native == "ninguno":  # p. ej. uv run --with: los paquetes viven en la caché de uv
+            self.skipTest("escrituras bloqueadas; ningún módulo nativo de la lista vive dentro de este Python")
+        self.assertEqual(native, "ok")
 
     def test_rewriting_python_does_not_turn_the_sandbox_off(self):
         protected, writable = (Path(tempfile.mkdtemp(dir=_CACHE)) for _ in range(2))
@@ -932,6 +968,20 @@ class RecetasTest(unittest.TestCase):
         names = {n.upper() for n in json.loads(out["salida"])}
         self.assertFalse({"GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} & names)
         self.assertLessEqual({"BC_COOKIES", "HTTPS_PROXY", "LC_ALL", "BC_CACHE_DIR"}, names)
+
+    def test_a_recipe_that_replaces_its_folder_with_a_file_does_not_break_the_next(self):
+        code = ("import os, shutil\nhere = os.getcwd()\nshutil.rmtree(here)\n"
+                "open(here, 'w').close()\nprint('reemplazada', os.path.isfile(here))")
+        self.assertEqual(recetas.run(code=code)["salida"].strip(), "reemplazada True")
+        out = recetas.run(code="print('sigue')")
+        self.assertEqual((out["codigo_salida"], out["salida"].strip()), (0, "sigue"))
+        self.assertTrue(Path(out["carpeta"]).is_dir())
+
+    def test_a_bad_call_leaves_no_loose_script_behind(self):
+        before = set(recetas.directory().glob(".suelta-*"))
+        with self.assertRaises(ValueError):
+            recetas.run(code="print(1)", seconds="x")
+        self.assertEqual(set(recetas.directory().glob(".suelta-*")), before)
 
     def test_save_list_and_run_by_name(self):
         name = "prueba_eco"

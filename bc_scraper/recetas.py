@@ -2,8 +2,9 @@
 en el computador del usuario para reusarlos.
 
 Se guardan en `<caché>/recetas/` y corren en un proceso aparte, con los límites de
-`sandbox.py` (red solo a la UC; escritura solo en la carpeta de recetas, la temporal y el caché del catálogo). Así una pregunta nueva
-del usuario puede convertirse en una receta sin tener que publicar otra versión.
+`sandbox.py`: red solo a la UC, y escritura solo en `salidas/` (su carpeta actual), la
+temporal y el caché del catálogo, sin poder cambiar las recetas guardadas. Así una pregunta
+nueva del usuario puede convertirse en una receta sin tener que publicar otra versión.
 """
 import ast
 import os
@@ -106,28 +107,40 @@ def _passed_on(name: str) -> bool:
     return name in _ENV_NAMES or name.startswith("LC_") or name.endswith("_PROXY")
 
 
+def _outputs() -> Path:
+    """La carpeta donde corre la receta. Si una receta anterior la cambió por un archivo
+    (puede borrar su propia carpeta), se vuelve a crear."""
+    workdir = directory() / "salidas"
+    if not workdir.is_dir():
+        workdir.unlink(missing_ok=True)
+    workdir.mkdir(parents=True, exist_ok=True)
+    return workdir
+
+
 def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[str] = (),
         seconds: int = 120) -> Dict[str, Any]:
     """Corre una receta guardada (`name`) o código suelto (`code`) con los límites del sandbox."""
+    seconds = max(1, min(int(seconds), MAX_SECONDS))
     if code is not None:
         compile(code, f"{SCRATCH}.py", "exec")
-        # Un archivo por ejecución (dos a la vez no se pisan); al terminar queda como _ultima.py.
-        directory().mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".suelta-", suffix=".py", dir=directory())
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(code)
-        script = Path(name)
     else:
         script = _path(name or "")
         if not script.is_file():
             raise FileNotFoundError(f"No hay una receta '{name}'.")
-    workdir = directory() / "salidas"
-    workdir.mkdir(parents=True, exist_ok=True)
-    seconds = max(1, min(int(seconds), MAX_SECONDS))
-    command = [sys.executable, "-I", "-X", "utf8", "-c", _LAUNCH, _PACKAGE_PARENT, str(script), *map(str, args)]
-    env = {k: v for k, v in os.environ.items() if _passed_on(k)}
-    env["BC_CACHE_DIR"] = str(default_dir())
+    workdir = _outputs()
+    if code is not None:
+        # Un archivo por ejecución (dos a la vez no se pisan); al terminar, pase lo que pase,
+        # queda como _ultima.py.
+        fd, name = tempfile.mkstemp(prefix=".suelta-", suffix=".py", dir=directory())
+        script = Path(name)
     try:
+        if code is not None:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(code)
+        command = [sys.executable, "-I", "-X", "utf8", "-c", _LAUNCH, _PACKAGE_PARENT, str(script),
+                   *map(str, args)]
+        env = {k: v for k, v in os.environ.items() if _passed_on(k)}
+        env["BC_CACHE_DIR"] = str(default_dir())
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
                 done = subprocess.run(command, cwd=workdir, stdin=subprocess.DEVNULL, stdout=out, stderr=err,

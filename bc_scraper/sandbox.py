@@ -287,7 +287,7 @@ def _make_hook(config: Dict[str, Any]) -> Any:
 
     def deny(what: str) -> None:
         raise Denied(f"Bloqueado en recetas: {what}. Las recetas solo consultan la UC "
-                     "con buscacursos-dl y escriben en su carpeta.")
+                     "con buscacursos-dl y escriben en su carpeta de salidas.")
 
     def show(value: Any) -> str:
         return repr(value) if type(value) is str or type(value) is bytes else "<objeto>"

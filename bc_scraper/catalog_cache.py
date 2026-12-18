@@ -48,8 +48,15 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
-_MAX_CHARS = 200_000  # tope de una respuesta de query (cabe en el contexto del modelo)
+# Tope de las filas de una respuesta de query, en JSON con la sangría del SDK. 200 filas
+# de todas las columnas de ramos ocupan unos 45 mil; con esto la respuesta queda dentro
+# del límite por defecto de Claude Code para un MCP (25 mil tokens).
+_MAX_CHARS = 80_000
+_TOO_BIG = (f"Las filas pasaban de {_MAX_CHARS // 1000} mil caracteres y se cortaron: pide menos "
+            "columnas o filas, o acorta los textos con substr().")
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
+_VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
+                  "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
 
@@ -121,11 +128,10 @@ def seed_records() -> Iterable[Dict[str, Any]]:
             yield json.loads(line)
 
 
-def _json_size(value: Any) -> int:
-    """Lo que ocupa un valor en la respuesta, sin armarla (un BLOB va en hex: el doble)."""
-    if isinstance(value, bytes):
-        return 2 * len(value)
-    return len(value) if isinstance(value, str) else 20
+def _json_size(values: List[Any]) -> int:
+    """Lo que ocupa una fila en la respuesta: JSON sin escapar los acentos, más la sangría
+    con que el SDK la manda (unos 8 caracteres por valor)."""
+    return len(json.dumps(values, ensure_ascii=False)) + 8 * len(values) + 8
 
 
 def _json_value(value: Any) -> Any:
@@ -310,22 +316,34 @@ class CatalogCache:
 
     def query(self, sql: str, max_rows: int, params: Iterable[Any] = ()) -> Dict[str, Any]:
         """Ejecuta un SELECT de solo lectura; corta a los `max_rows` primeros y a los 5 s."""
+        out: List[List[Any]] = []
+        columns: List[str] = []
+        size, truncated, warning = 0, False, None
         with self._lock:
             self._deadline = time.monotonic() + _QUERY_SECONDS
             self._read_only = True
             try:
                 cur = self._db.execute(sql, tuple(params))
-                rows = cur.fetchmany(max_rows + 1)
-                columns = [d[0] for d in cur.description or ()]
-                cur.close()
+                try:
+                    columns = [d[0] for d in cur.description or ()]
+                    # De a una fila: lo que pasa del tope no se calcula ni queda en memoria.
+                    for row in iter(cur.fetchone, None):
+                        if len(out) == max_rows:
+                            truncated = True
+                            break
+                        values = [_json_value(v) for v in row]
+                        size += _json_size(values)
+                        if size > _MAX_CHARS:
+                            truncated, warning = True, _TOO_BIG
+                            break
+                        out.append(values)
+                finally:
+                    cur.close()
+            except sqlite3.DataError:  # un valor pasó de _MAX_TEXT (o del límite de SQLite en 3.10)
+                truncated, warning = True, _VALUE_TOO_BIG
             finally:
                 self._read_only = False
-        out, size = [], 0
-        for row in rows[:max_rows]:
-            size += sum(_json_size(v) for v in row)
-            if size > _MAX_CHARS:  # p. ej. un group_concat de todo el catálogo: no llena el contexto
-                return {"columnas": columns, "filas": out, "truncado": True,
-                        "aviso": f"La respuesta pasaba de {_MAX_CHARS // 1000} mil caracteres y se cortó: "
-                                 "pide menos columnas o filas, o acorta los textos con substr()."}
-            out.append([_json_value(v) for v in row])
-        return {"columnas": columns, "filas": out, "truncado": len(rows) > max_rows}
+        result: Dict[str, Any] = {"columnas": columns, "filas": out, "truncado": truncated}
+        if warning:
+            result["aviso"] = warning
+        return result
