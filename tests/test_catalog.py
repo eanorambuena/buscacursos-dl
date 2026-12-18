@@ -25,7 +25,7 @@ atexit.register(shutil.rmtree, _CACHE, True)
 os.environ["BC_CACHE_DIR"] = str(_CACHE)
 
 from bc_scraper import __version__, mcp_server, recetas, updater  # noqa: E402
-from bc_scraper.catalog_cache import _MAX_CHARS, CatalogCache  # noqa: E402
+from bc_scraper.catalog_cache import ANSWER_CHARS as _MAX_CHARS, CatalogCache  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,23 +90,24 @@ class CatalogCacheTest(unittest.TestCase):
     def test_caps_the_size_of_the_answer(self):
         # Una sola fila puede ser enorme (group_concat de todos los nombres): no llena el contexto.
         cache, _ = _fresh_cache()
-        big = cache.query(f"SELECT zeroblob({_MAX_CHARS}) UNION ALL SELECT zeroblob(10)", 10)
+        big = cache.query(f"SELECT zeroblob({_MAX_CHARS}) UNION ALL SELECT zeroblob(10)", 10, max_chars=_MAX_CHARS)
         self.assertEqual((big["filas"], big["truncado"]), ([], True))
         self.assertIn("caracteres", big["aviso"])
-        small = cache.query("SELECT zeroblob(10)", 10)
+        small = cache.query("SELECT zeroblob(10)", 10, max_chars=_MAX_CHARS)
         self.assertEqual((small["filas"], small["truncado"]), ([["00" * 10]], False))
         self.assertNotIn("aviso", small)
 
     def test_the_cap_counts_json_and_stops_reading(self):
         cache, _ = _fresh_cache()
         # 3/4 del tope en comillas, pero el doble en JSON (cada una sale como \").
-        quotes = cache.query(f"SELECT replace(hex(zeroblob({_MAX_CHARS * 3 // 8})), '0', '\"')", 10)
+        quotes = cache.query(f"SELECT replace(hex(zeroblob({_MAX_CHARS * 3 // 8})), '0', '\"')", 10,
+                             max_chars=_MAX_CHARS)
         self.assertEqual((quotes["filas"], quotes["truncado"]), ([], True))
         # Las filas se leen de a una: pasado el tope no se calculan las demás.
         calls = []
         cache._db.create_function("contar", 1, lambda n: calls.append(n) or n)
         many = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 200) "
-                           f"SELECT contar(n), zeroblob({_MAX_CHARS // 4}) FROM c", 200)
+                           f"SELECT contar(n), zeroblob({_MAX_CHARS // 4}) FROM c", 200, max_chars=_MAX_CHARS)
         self.assertEqual((len(many["filas"]), many["truncado"]), (1, True))
         self.assertLessEqual(len(calls), 3)
 
@@ -115,9 +116,39 @@ class CatalogCacheTest(unittest.TestCase):
         cache, _ = _fresh_cache()
         from bc_scraper import catalog_cache
         with mock.patch.object(catalog_cache, "_json_value", wraps=catalog_cache._json_value) as convert:
-            answer = cache.query(f"SELECT zeroblob({_MAX_CHARS}), 'x'", 5)
+            answer = cache.query(f"SELECT zeroblob({_MAX_CHARS}), 'x'", 5, max_chars=_MAX_CHARS)
         self.assertEqual((answer["filas"], answer["truncado"]), ([], True))
         convert.assert_not_called()
+
+    def test_recipes_get_every_row_and_the_tool_keeps_the_cap(self):
+        # El tope de caracteres es del contexto del modelo: una receta que cuenta o cruza
+        # filas las recibe todas.
+        cache, _ = _fresh_cache()
+        sql = f"SELECT zeroblob({_MAX_CHARS // 4}) FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3)"
+        self.assertEqual((len(cache.query(sql, 10)["filas"]), cache.query(sql, 10)["truncado"]), (3, False))
+        with mock.patch.object(mcp_server, "_cache", return_value=cache):
+            answer = mcp_server.consultar_catalogo(sql)
+        self.assertEqual((len(answer["filas"]), answer["truncado"]), (1, True))
+        self.assertIn("aviso", answer)
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "setlimit"), "setlimit llegó en Python 3.11")
+    def test_a_row_has_at_most_64_columns(self):
+        # Con el tope por valor, una fila de miles de columnas enormes llenaría la memoria.
+        cache, _ = _fresh_cache()
+        self.assertEqual(len(cache.query("SELECT " + ", ".join(["1"] * 64), 1)["filas"][0]), 64)
+        with self.assertRaises(sqlite3.OperationalError):
+            cache.query("SELECT " + ", ".join(["1"] * 65), 1)
+        self.assertEqual(len(cache.query("SELECT * FROM ramos JOIN requisitos USING (sigla) "
+                                         "JOIN equivalencias USING (sigla)", 1)["columnas"]), 14)
+
+    def test_a_query_that_never_ends_is_stopped(self):
+        cache, _ = _fresh_cache()
+        from bc_scraper import catalog_cache
+        endless = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c"
+        with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 0.2):
+            with self.assertRaises(sqlite3.OperationalError):
+                cache.query(endless, 1)
+        self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
     def test_a_huge_value_stops_the_query_instead_of_filling_memory(self):
         cache, _ = _fresh_cache()
@@ -1017,6 +1048,13 @@ class RecetasTest(unittest.TestCase):
         with mock.patch.object(recetas.os, "replace", side_effect=OSError("ocupado")):
             self.assertEqual(recetas.run(code="print(2)")["salida"].strip(), "2")
         self.assertEqual(set(recetas.directory().glob(".suelta-*")), before)
+
+    def test_a_recipe_that_runs_out_of_time_says_where_its_files_are(self):
+        code = "import time\nopen('a_medias.txt', 'w').write('x')\nprint('empecé', flush=True)\ntime.sleep(30)"
+        out = recetas.run(code=code, seconds=1)
+        self.assertIsNone(out["codigo_salida"])
+        self.assertIn("empecé", out["salida"])
+        self.assertTrue((Path(out["carpeta"]) / "a_medias.txt").is_file())
 
     def test_save_list_and_run_by_name(self):
         name = "prueba_eco"

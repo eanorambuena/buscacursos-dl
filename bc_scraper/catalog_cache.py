@@ -48,14 +48,13 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
-# Tope de las filas de una respuesta de query, en JSON con la sangría del SDK. 200 filas
-# de todas las columnas de ramos ocupan unos 45 mil; con esto la respuesta apunta a quedar
-# dentro del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos
-# llenos de siglas (unos 2,5 caracteres por token).
-_MAX_CHARS = 60_000
-_TOO_BIG = (f"Las filas pasaban de {_MAX_CHARS // 1000} mil caracteres y se cortaron: pide menos "
-            "columnas o filas, o acorta los textos con substr().")
+# Tope de las filas que una herramienta MCP devuelve, en JSON con la sangría del SDK (las
+# recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos
+# 45 mil; con esto la respuesta apunta a quedar dentro del límite por defecto de Claude Code
+# para un MCP (25 mil tokens), aun con textos llenos de siglas (unos 2,5 caracteres por token).
+ANSWER_CHARS = 60_000
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
+_MAX_COLUMNS = 64  # con _MAX_TEXT, una fila no pasa de unos 640 MB (las tablas tienen 11 columnas)
 _VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
                   "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
@@ -166,6 +165,7 @@ class CatalogCache:
         if hasattr(self._db, "setlimit"):  # Python 3.11+
             self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_TEXT)
             self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, _MAX_COLUMNS)
         self._overlay: Optional[Path] = None
         self._seen: Dict[str, str] = {}  # siglas que vienen del overlay y cuándo se leyeron
 
@@ -322,8 +322,13 @@ class CatalogCache:
                 "SELECT count(*), min(actualizado), max(actualizado) FROM ramos").fetchone()
         return {"ramos": total, "requisitos_mas_antiguos": oldest, "requisitos_mas_recientes": newest}
 
-    def query(self, sql: str, max_rows: int, params: Iterable[Any] = ()) -> Dict[str, Any]:
-        """Ejecuta un SELECT de solo lectura; corta a los `max_rows` primeros y a los 5 s."""
+    def query(self, sql: str, max_rows: int, params: Iterable[Any] = (),
+              max_chars: Optional[int] = None) -> Dict[str, Any]:
+        """Ejecuta un SELECT de solo lectura; corta a los `max_rows` primeros, a los 5 s y, si se
+        da `max_chars`, cuando las filas pasan de esos caracteres en JSON (con un `aviso`)."""
+        limit = float("inf") if max_chars is None else max_chars
+        too_big = (f"Las filas pasaban de {limit // 1000:.0f} mil caracteres y se cortaron: pide menos "
+                   "columnas o filas, o acorta los textos con substr().")
         out: List[List[Any]] = []
         columns: List[str] = []
         size, truncated, warning = 0, False, None
@@ -342,14 +347,15 @@ class CatalogCache:
                             break
                         # Cota barata primero: el JSON nunca es más corto que el valor (un BLOB
                         # va en hex, el doble), así que lo enorme no se convierte.
-                        if size + sum(_raw_size(v) for v in row) > _MAX_CHARS:
-                            truncated, warning = True, _TOO_BIG
+                        if size + sum(_raw_size(v) for v in row) > limit:
+                            truncated, warning = True, too_big
                             break
                         values = [_json_value(v) for v in row]
-                        size += _json_size(values)
-                        if size > _MAX_CHARS:
-                            truncated, warning = True, _TOO_BIG
-                            break
+                        if max_chars is not None:
+                            size += _json_size(values)
+                            if size > limit:
+                                truncated, warning = True, too_big
+                                break
                         out.append(values)
                 finally:
                     cur.close()

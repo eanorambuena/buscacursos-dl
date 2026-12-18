@@ -29,7 +29,7 @@ from mcp.types import ToolAnnotations
 from . import __version__, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
-from .catalog_cache import CatalogCache, sin_tildes
+from .catalog_cache import ANSWER_CHARS, CatalogCache, sin_tildes
 from .scraper.banner import banner_quota
 from .scraper.programs import get_program
 from .scraper.request import BotChallengeError
@@ -246,7 +246,7 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         where = "FROM ramos WHERE sigla LIKE ? AND sin_tildes(COALESCE(nombre, '')) LIKE ?"
         params = (f"%{sigla}%", f"%{sin_tildes(nombre.strip())}%")
         cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
-                                "ORDER BY sigla", limite, params)
+                                "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
         total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
         return {"total": total, "truncado": cached["truncado"],
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
@@ -315,7 +315,7 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
     recientes, ofrécele `actualizar_catalogo`.
     """
     try:
-        result = _cache().query(sql, _limit(limite))
+        result = _cache().query(sql, _limit(limite), max_chars=ANSWER_CHARS)
     except Exception as err:  # SQL inválido, escritura o consulta muy lenta
         raise ToolError(f"Consulta rechazada ({type(err).__name__}: {err}). Solo se aceptan SELECT "
                         "sobre ramos, requisitos y equivalencias, de menos de 5 s.") from err
@@ -373,8 +373,9 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
 
 _RECETA_TOOLS = ("listar_recetas", "guardar_receta", "ejecutar_receta")
 _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True}):
-- from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas),
-  .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas que `consultar_catalogo`.
+- from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
+  {columnas, filas, truncado} (todas las filas hasta max_filas, sin el tope de caracteres de
+  `consultar_catalogo`), .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,

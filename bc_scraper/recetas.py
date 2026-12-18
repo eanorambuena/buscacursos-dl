@@ -132,8 +132,8 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
             raise FileNotFoundError(f"No hay una receta '{name}'.")
     workdir = _outputs()
     if code is not None:
-        # Un archivo por ejecución (dos a la vez no se pisan); al terminar, pase lo que pase,
-        # queda como _ultima.py.
+        # Un archivo por ejecución (dos a la vez no se pisan); al terminar queda como
+        # _ultima.py, o se borra si no se puede mover.
         fd, name = tempfile.mkstemp(prefix=".suelta-", suffix=".py", dir=directory())
         script = Path(name)
     try:
@@ -151,7 +151,8 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
                 return {"codigo_salida": None, "salida": _tail(out),
-                        "error": f"La receta superó el tiempo máximo de {seconds} s y se detuvo."}
+                        "error": f"La receta superó el tiempo máximo de {seconds} s y se detuvo.",
+                        "carpeta": str(workdir)}
             return {"codigo_salida": done.returncode, "salida": _tail(out), "error": _tail(err),
                     "carpeta": str(workdir)}
     finally:
