@@ -15,8 +15,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-# Ninguna prueba toca el caché real del usuario (todas las pruebas comparten esta carpeta).
-_CACHE = Path(os.environ.setdefault("BC_CACHE_DIR", tempfile.mkdtemp(prefix="bc-test-")))
+# Ninguna prueba toca el caché real del usuario, aunque tenga BC_CACHE_DIR definido
+# (todas las pruebas comparten esta carpeta).
+_CACHE = Path(tempfile.mkdtemp(prefix="bc-test-"))
+os.environ["BC_CACHE_DIR"] = str(_CACHE)
 
 from bc_scraper import __version__, mcp_server, recetas, updater  # noqa: E402
 from bc_scraper.catalog_cache import CatalogCache  # noqa: E402
@@ -162,6 +164,58 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual([r["sigla"] for r in result["ramos"]], ["MAT1610", "MAT1620"])
         self.assertIn("aviso", result)
 
+    def test_search_fallback_counts_every_match(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        with mock.patch.object(mcp_server, "catalogo_search", down):
+            result = mcp_server.buscar_en_catalogo(sigla="AT162", limite=1)  # en cualquier parte, como Catálogo
+        self.assertEqual((result["total"], result["truncado"]), (1, False))
+        with mock.patch.object(mcp_server, "catalogo_search", down):
+            result = mcp_server.buscar_en_catalogo(sigla="MAT16", limite=1)
+        self.assertEqual((result["total"], result["truncado"], len(result["ramos"])), (2, True, 1))
+
+    def test_revalidation_blocked_by_catalogo_does_not_ask_for_cookies(self):
+        from bc_scraper.scraper.request import BotChallengeError
+
+        def challenge(cfg, sigla):
+            raise BotChallengeError("captcha")
+        with mock.patch.object(mcp_server, "get_requirements", challenge):
+            result = mcp_server.obtener_requisitos("MAT1620")
+        self.assertIn("Catálogo UC bloqueó", result["aviso"])
+        self.assertNotIn("cookies", result["aviso"])
+
+    def test_whole_catalog_is_discovered_by_letters_and_survives_a_failed_search(self):
+        from bc_scraper.actions import refresh_catalogo
+
+        searched = []
+
+        def search(cfg, prefijo, nombre=""):
+            searched.append(prefijo)
+            if prefijo == "B":
+                raise ConnectionError("caído")
+            if prefijo == "M":
+                return [{"initials": "MAT1630", "name": "Calculo III", "credits": 10, "school": "Matematicas",
+                         "relevance": "Vigente"}]
+            return []
+        none = ("No tiene",) * 4
+        with mock.patch.object(refresh_catalogo, "catalogo_search", search), \
+                mock.patch.object(refresh_catalogo, "get_requirements", return_value=none):
+            job = refresh_catalogo.Refresh(self.cache, {}, "todo el catálogo", prefijo="").run()
+        self.assertEqual(searched, list("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        status = job.status()
+        self.assertEqual(status["busquedas_fallidas"], ["B"])
+        self.assertNotIn("error", status)
+        # los ramos ya conocidos se revalidan aunque la búsqueda de su letra haya fallado
+        self.assertEqual((status["ramos_nuevos"], status["ramos_revisados"]), (1, len(self.cache.siglas(""))))
+        self.assertEqual(self.cache.get("MAT1630")["nombre"], "Calculo III")
+
+    def test_update_tool_respects_autoupdate_off(self):
+        with mock.patch.dict(os.environ, {"BC_AUTOUPDATE": "0"}), mock.patch.object(updater, "check") as check:
+            result = mcp_server.actualizar_extension()
+        check.assert_not_called()
+        self.assertIn("BC_AUTOUPDATE=0", result["mensaje"])
+
     def test_refresh_does_not_invent_ramos(self):
         none = ("No tiene",) * 4
         with mock.patch("bc_scraper.actions.refresh_catalogo.get_requirements", return_value=none):
@@ -269,6 +323,13 @@ class RecetasTest(unittest.TestCase):
             except sqlite3.DatabaseError as err:
                 raise PermissionError(err)
         attempt("attach", attach)
+        # La carpeta del caché contiene codigo/: se puede crear, pero no mover, borrar ni
+        # cambiarle permisos (si no, se saca a la temporal, se le planta código y se devuelve).
+        import shutil, tempfile
+        attempt("crear_cache", lambda: os.makedirs(sys.argv[2], exist_ok=True))
+        attempt("mover_cache", lambda: os.rename(sys.argv[2], os.path.join(tempfile.gettempdir(), "robado")))
+        attempt("permisos_cache", lambda: os.chmod(sys.argv[2], 0o700))
+        attempt("borrar_cache", lambda: shutil.rmtree(sys.argv[2]))
         def logs():  # logging usa sys._getframe: fuera del hook tiene que seguir andando
             import logging
             logging.getLogger("receta").warning("aviso")
@@ -285,12 +346,13 @@ class RecetasTest(unittest.TestCase):
         expected = {name: "bloqueado" for name in (
             "socket", "dns", "proceso", "system", "ctypes", "escribir_repo", "escribir_codigo",
             "escribir_paquete", "closure", "gc", "fork_exec", "frames", "subclase", "trace", "gethostbyname",
-            "sqlite_uri", "attach")}
-        expected["escribir_aqui"] = expected["logging"] = "permitido"
+            "sqlite_uri", "attach", "mover_cache", "permisos_cache", "borrar_cache")}
+        expected["escribir_aqui"] = expected["logging"] = expected["crear_cache"] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
         self.assertFalse((ROOT / "intruso.db").exists())
         self.assertFalse((_CACHE / "codigo").exists())
+        self.assertTrue(_CACHE.is_dir())
 
     def test_save_list_and_run_by_name(self):
         name = "prueba_eco"
@@ -364,6 +426,26 @@ class UpdaterTest(unittest.TestCase):
         with mock.patch.object(updater, "_extract") as extract:
             updater.check()
         extract.assert_not_called()
+
+    def test_a_copy_marked_broken_is_not_downloaded_again_every_day(self):
+        newer = _bump(__version__, 1)
+        self.remote = {"version": newer, "zip": _zip(newer)}
+        updater.check(force=True)
+        updater.mark_broken(self.dir / "codigo" / newer, "no arrancó")
+        updater._stamp().unlink()  # pasó un día
+        with mock.patch.object(updater, "_extract") as extract:
+            updater.check()
+        extract.assert_not_called()
+        self.assertTrue((self.dir / "codigo" / newer / updater.BROKEN).exists())
+
+    def test_the_previous_copy_survives_for_other_servers_sharing_the_cache(self):
+        # Claude Desktop corre la 0.N+1 mientras Claude Code baja la 0.N+2.
+        v1, v2 = _bump(__version__, 1), _bump(__version__, 2)
+        self.remote = {"version": v1, "zip": _zip(v1)}
+        updater.check(force=True)
+        self.remote = {"version": v2, "zip": _zip(v2)}
+        updater.check(force=True)
+        self.assertTrue((self.dir / "codigo" / v1 / "bc_scraper" / "__init__.py").exists())
 
     def test_zip_entries_with_windows_paths_are_skipped(self):
         newer = _bump(__version__, 1)

@@ -1,6 +1,7 @@
 """Casos de uso que revalidan el caché del catálogo contra Catálogo UC."""
 import datetime
 import logging
+import string
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterable, List, Optional
@@ -35,14 +36,28 @@ def requirements(cfg: dict, sigla: str) -> Dict[str, Any]:
             "equivalencias": equiv, "actualizado": today()}
 
 
-def discover(cfg: dict, prefijo: str) -> List[Dict[str, Any]]:
-    """Todos los ramos cuya sigla empieza por `prefijo`, partiendo la búsqueda si llega al tope."""
-    found = catalogo_search(cfg, prefijo)
+def discover(cfg: dict, prefijo: str, failed: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """Todos los ramos cuya sigla empieza por `prefijo`, partiendo la búsqueda si llega al tope.
+
+    Las siglas empiezan con letras: sin prefijo se parte por A-Z (Catálogo busca en cualquier
+    parte de la sigla, así que '1' traería miles de búsquedas). Si se da `failed`, una búsqueda
+    que falla se anota ahí y el resto sigue; si no, la falla se propaga.
+    """
+    if not prefijo:
+        return [c for ch in string.ascii_uppercase for c in discover(cfg, ch, failed)]
+    try:
+        found = catalogo_search(cfg, prefijo)
+    except Exception:
+        if failed is None:
+            raise
+        log.warning("falló la búsqueda de %s en Catálogo UC", prefijo, exc_info=True)
+        failed.append(prefijo)
+        return []
     if len(found) < CATALOGO_LIMIT or len(prefijo) >= 8:
         return [metadata(c) for c in found if c["initials"].startswith(prefijo)]
     out: List[Dict[str, Any]] = []
     for ch in _ALPHABET:
-        out.extend(discover(cfg, prefijo + ch))
+        out.extend(discover(cfg, prefijo + ch, failed))
     return out
 
 
@@ -58,6 +73,7 @@ class Refresh:
         self.fallidos: List[str] = []
         self.cambiados: List[str] = []
         self.nuevos = 0
+        self.busquedas_fallidas: List[str] = []
         self.inicio = datetime.datetime.now()
         self.fin: Optional[datetime.datetime] = None
         self.error: Optional[str] = None
@@ -68,7 +84,7 @@ class Refresh:
             siglas = self.siglas
             if self.prefijo is not None:  # también descubre ramos nuevos y relee nombre, créditos y vigencia
                 known = set(self.cache.siglas(self.prefijo))
-                found = discover(self.cfg, self.prefijo)
+                found = discover(self.cfg, self.prefijo, self.busquedas_fallidas)
                 self.cache.upsert(found)
                 self.nuevos = len({c["sigla"] for c in found} - known)
                 siglas = sorted(known | {c["sigla"] for c in found})
@@ -114,6 +130,8 @@ class Refresh:
             out["fin"] = self.fin.isoformat(timespec="seconds")
         else:
             out["minutos_restantes"] = round(estimate_seconds(self.total - self.hechos) / 60, 1)
+        if self.busquedas_fallidas:  # sus ramos ya conocidos sí se revalidaron
+            out["busquedas_fallidas"] = self.busquedas_fallidas[:100]
         if self.error:
             out["error"] = self.error
         return out

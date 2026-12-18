@@ -138,9 +138,11 @@ def _running_copy() -> Optional[Path]:
     return here if here.parent == code_dir().resolve() else None
 
 
-def _cleanup(keep: Path) -> None:
-    """Borra las copias viejas, salvo `keep`, la que está corriendo y las descargas en curso."""
-    spare = {keep.resolve(), _running_copy()}
+def _cleanup(keep: Path, previous: Optional[Path] = None) -> None:
+    """Borra las copias viejas, salvo `keep`, la anterior (otro servidor que comparte el
+    caché, p. ej. Claude Desktop y Claude Code a la vez, puede estar corriendo desde ella),
+    la que corre este proceso y las descargas en curso."""
+    spare = {keep.resolve(), previous.resolve() if previous else None, _running_copy()}
     for path in code_dir().iterdir():
         try:
             if not path.is_dir() or path.resolve() in spare:
@@ -182,10 +184,13 @@ def _check(force: bool) -> Dict[str, Any]:
         _stamp().write_text(json.dumps({"fecha": time.strftime("%Y-%m-%d %H:%M"), "version": latest}),
                             encoding="utf-8")
         newest_local = parse(ready.name) if ready else parse(__version__)
-        if parse(latest) > newest_local:
+        if parse(latest) > newest_local and (force or not (code_dir() / latest / BROKEN).exists()):
+            # Una copia que el lanzador marcó como rota no se vuelve a bajar sola cada día
+            # (al extraerla se borraría la marca); sí cuando el usuario lo pide.
+            previous = ready
             ready = _extract(_get(ZIP_URL, 60), latest)
             status["version_descargada"] = ready.name
-            _cleanup(ready)
+            _cleanup(ready, previous)
     except Exception as err:  # sin red, GitHub caído, zip malo: se sigue con lo que hay
         log.warning("no se pudo revisar actualizaciones: %s", err)
         status["error"] = f"{type(err).__name__}: {err}"

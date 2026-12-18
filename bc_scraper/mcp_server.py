@@ -50,6 +50,7 @@ _FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True}
 _CATALOG = {**_FAST, "disable-cache": True}
 # Revalidar un ramo mientras el usuario espera la respuesta: un intento, ~10 s como mucho.
 _REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
+_TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo por A-Z (medido sobre el seed)
 # Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": os.environ.get("BC_COOKIES") or None, "disable-cache": True}
 
@@ -93,7 +94,7 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any) -> T:
     try:
         return fn(cfg, *args)
     except BotChallengeError as err:
-        if cfg is _CATALOG:  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
+        if any(cfg is c for c in (_CATALOG, _REVALIDATE)):  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
             raise ToolError(
                 "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
                 f"Reintenta en unos minutos. Detalle: {err}"
@@ -241,10 +242,13 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
     try:
         found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
     except ToolError as err:  # sin Catálogo en vivo: lo que haya en el caché, con su fecha
-        sql = ("SELECT sigla, nombre, creditos, escuela, nivel, vigente FROM ramos WHERE sigla LIKE ? "
-               "AND sin_tildes(nombre) LIKE ? ORDER BY sigla")
-        cached = _cache().query(sql, limite, (sigla + "%", f"%{sin_tildes(nombre.strip())}%"))
-        return {"total": len(cached["filas"]), "truncado": cached["truncado"],
+        # Como Catálogo: la sigla puede estar en cualquier parte y el nombre sin tildes.
+        where = "FROM ramos WHERE sigla LIKE ? AND sin_tildes(nombre) LIKE ?"
+        params = (f"%{sigla}%", f"%{sin_tildes(nombre.strip())}%")
+        cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
+                                "ORDER BY sigla", limite, params)
+        total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
+        return {"total": total, "truncado": cached["truncado"],
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
                 "fuente": "caché local", "datos": _cache_info(),
                 "aviso": f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"}
@@ -353,7 +357,7 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
     if _refresh_job is job:  # pocos ramos: en esta misma llamada
         return {**job.run().status(), "datos": _cache().stats()}
     if not confirmar:
-        minutes = refresh_catalogo.estimate_seconds(job.total, 1000 if todo else 1) / 60
+        minutes = refresh_catalogo.estimate_seconds(job.total, _TODO_SEARCHES if todo else 1) / 60
         return {"requiere_confirmacion": True, "alcance": alcance, "ramos": job.total,
                 "minutos_estimados": round(minutes, 1), "datos": _cache().stats(),
                 "mensaje": "Pregunta al usuario si quiere esperar ese tiempo (sigue usando el caché "
@@ -461,6 +465,11 @@ def actualizar_extension() -> Dict[str, Any]:
     y, si la hay, la descarga y la deja lista. La nueva versión se usa al reiniciar Claude
     (o al reconectar el servidor). Sin esto se revisa sola una vez al día. Úsala cuando el
     usuario pida actualizar buscacursos o pregunte qué versión tiene."""
+    if os.environ.get("BC_AUTOUPDATE", "1") == "0":  # el lanzador no usaría lo descargado
+        return {"version_en_uso": __version__,
+                "mensaje": "La actualización automática está desactivada (BC_AUTOUPDATE=0): "
+                           "se usa siempre la versión instalada. Para actualizar, reinstala la "
+                           "extensión o el plugin, o quita esa variable."}
     return updater.check(force=True)
 
 

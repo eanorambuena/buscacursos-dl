@@ -8,11 +8,14 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - no se pueden lanzar otros programas, cargar librerías nativas ni usar ctypes;
 - solo se puede escribir en la carpeta de recetas, en la temporal y en el archivo del
   caché del catálogo; no se pueden leer las carpetas personales del usuario.
+- nada que contenga código que corre fuera del sandbox (el paquete y las copias que
+  baja el actualizador) se puede mover, borrar ni cambiar de permisos.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
 
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
-hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve. Por eso
+hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
+un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host). Por eso
 el cliente pide confirmación antes de ejecutar una receta.
 """
 import os
@@ -143,12 +146,17 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
             return trusted(os.fspath, path)
         deny(f"usar una ruta de tipo {type(path).__name__}")
 
-    def check_write(path: Any) -> None:
+    def check_write(path: Any, creating: bool = False) -> None:
         path = plain(path)
         if path is None or isinstance(path, int):  # descriptor ya abierto
             return
         full = _norm(path)
-        if _under(full, protected_roots) or not (_under(full, writable_roots) or full in writable_files):
+        # Una carpeta que contiene código protegido tampoco se mueve ni se borra: se podría
+        # sacar a la temporal, cambiarle el código y devolverla. Crearla vacía, sí.
+        holds_protected = not creating and any(root.startswith(full.rstrip(os.sep) + os.sep)
+                                               for root in protected_roots)
+        if holds_protected or _under(full, protected_roots) or \
+                not (_under(full, writable_roots) or full in writable_files):
             deny(f"escribir en {os.fsdecode(path)!r}")
 
     def check_read(path: Any) -> None:
@@ -228,7 +236,7 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
                 args[0].setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         elif event in _WRITE_EVENTS:
             for path in args[:_WRITE_EVENTS[event]]:
-                check_write(path)
+                check_write(path, creating=event == "os.mkdir")
         elif event in _READ_EVENTS:
             check_read(args[0] if args else None)
 
@@ -252,7 +260,7 @@ def main() -> None:
     cache = default_dir()
     package_dir = Path(__file__).resolve().parent.parent
     install(write_roots=[Path(script).resolve().parent, os.getcwd(), tempfile.gettempdir()],
-            # el caché del catálogo: la carpeta (para crearla) y su archivo
+            # el caché del catálogo: la carpeta (solo para crearla: contiene codigo/) y su archivo
             write_files=[cache, cache / "catalogo.jsonl"],
             private=[Path.home(), cache],
             protected=[cache / "codigo", package_dir],  # código que corre fuera del sandbox
