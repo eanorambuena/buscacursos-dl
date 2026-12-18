@@ -9,13 +9,16 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - solo se puede escribir en la carpeta de recetas, en la temporal y en el archivo del
   caché del catálogo; no se pueden leer las carpetas personales del usuario.
 - nada que contenga código que corre fuera del sandbox (el paquete y las copias que
-  baja el actualizador) se puede mover, borrar ni cambiar de permisos.
+  baja el actualizador) se puede mover, borrar ni cambiar de permisos;
+- no se pueden crear enlaces, usar dir_fd, ni cambiar archivos por su descriptor
+  (por eso shutil.rmtree y os.fwalk no funcionan dentro de una receta).
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
 
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
 hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
-un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host). Por eso
+un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host, y una
+conexión SQLite a la que se le quita el autorizador puede volver a usar ATTACH). Por eso
 el cliente pide confirmación antes de ejecutar una receta.
 """
 import os
@@ -41,7 +44,9 @@ _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
                      "sqlite3.load_extension",
                      # leer o cambiar el estado del hook, o ver lo que hace otro hilo
                      "gc.", "sys.settrace", "sys.setprofile", "sys._current_frames",
-                     "sys._current_exceptions", "socket.gethostbyaddr", "socket.getnameinfo")
+                     "sys._current_exceptions", "socket.gethostbyaddr", "socket.getnameinfo",
+                     # un enlace hace que lo que escribe el servidor (fuera del sandbox) caiga en otro lado
+                     "os.symlink", "os.link")
 _BLOCKED_IMPORTS = {"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi", "_xxsubinterpreters",
                     "_interpreters"}
 _FRAME_ATTRS = {"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"}
@@ -49,8 +54,12 @@ _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
 _PATH_TYPES = (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)
 _HERE = os.path.normcase(os.path.abspath(__file__))
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
-                 "os.chmod": 1, "os.chown": 1, "os.symlink": 2, "os.link": 2, "os.truncate": 1,
+                 "os.chmod": 1, "os.chown": 1, "os.truncate": 1,
                  "os.utime": 1, "shutil.rmtree": 1, "shutil.move": 2, "shutil.copytree": 2}
+# Posición de los argumentos dir_fd en cada evento (-1 si no se dio). Una ruta relativa a
+# un descriptor de carpeta no se puede revisar contra la carpeta de trabajo: no se permite.
+_DIR_FD_ARGS = {"os.remove": (1,), "os.rmdir": (1,), "os.mkdir": (2,), "os.chmod": (2,),
+                "os.chown": (3,), "os.rename": (2, 3), "os.replace": (2, 3), "os.utime": (3,)}
 _READ_EVENTS = ("os.listdir", "os.scandir", "glob.glob")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 # Primera línea de una petición HTTP a través de un proxy: CONNECT host:puerto o GET http://host/...
@@ -77,7 +86,9 @@ def _proxy_hosts() -> Set[str]:
 
 
 def _norm(path: Any) -> str:
-    return os.path.normcase(os.path.realpath(os.fsdecode(path)))
+    full = os.path.normcase(os.path.realpath(os.fsdecode(path)))
+    # normcase no cambia nada en macOS, pero APFS no distingue mayúsculas por omisión.
+    return full.lower() if sys.platform == "darwin" else full
 
 
 def _roots(paths: Iterable[Any]) -> Tuple[str, ...]:
@@ -146,10 +157,14 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
             return trusted(os.fspath, path)
         deny(f"usar una ruta de tipo {type(path).__name__}")
 
-    def check_write(path: Any, creating: bool = False) -> None:
+    def check_write(path: Any, creating: bool = False, fd_ok: bool = False) -> None:
         path = plain(path)
-        if path is None or isinstance(path, int):  # descriptor ya abierto
+        if path is None:
             return
+        if isinstance(path, int):  # un descriptor: open() lo acepta (ya se revisó al abrirlo)
+            if fd_ok:
+                return
+            deny("cambiar un archivo a través de su descriptor")
         full = _norm(path)
         # Una carpeta que contiene código protegido tampoco se mueve ni se borra: se podría
         # sacar a la temporal, cambiarle el código y devolverla. Crearla vacía, sí.
@@ -224,17 +239,22 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
                 deny(f"conectarse a {args[0]!r}")
         elif event == "open":
             path, mode, flags = args
+            # os.open (mode None) acepta dir_fd, que este evento no trae: con una ruta relativa
+            # no se sabe a qué carpeta apunta. Las absolutas ignoran dir_fd.
+            if mode is None and type(path) in (str, bytes) and not os.path.isabs(path):
+                deny(f"usar os.open con la ruta relativa {os.fsdecode(path)!r} (usa una absoluta)")
             wants_write = (type(mode) is str and any(c in mode for c in "wax+")) or \
                 (type(flags) is int and flags & _WRITE_FLAGS)
-            (check_write if wants_write else check_read)(path)
+            if wants_write:
+                check_write(path, fd_ok=True)
+            else:
+                check_read(path)
         elif event == "sqlite3.connect":
             check_write(_sqlite_path(args[0]))
-        elif event == "sqlite3.connect/handle":  # ATTACH no tiene evento: se prohíbe en la conexión
-            args[0].set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ATTACH
-                                   else sqlite3.SQLITE_OK)
-            if hasattr(args[0], "setlimit"):
-                args[0].setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         elif event in _WRITE_EVENTS:
+            if any(type(args[i]) is not int or args[i] != -1 for i in _DIR_FD_ARGS.get(event, ())
+                   if i < len(args) and args[i] is not None):
+                deny(f"{event} con dir_fd")
             for path in args[:_WRITE_EVENTS[event]]:
                 check_write(path, creating=event == "os.mkdir")
         elif event in _READ_EVENTS:
@@ -246,6 +266,21 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
 
     def no_fork_exec(*_: Any, **__: Any) -> None:
         deny("lanzar otros programas")
+
+    # ATTACH (y VACUUM INTO, que lo usa) escribe y lee archivos sin evento de auditoría:
+    # las conexiones que abre sqlite3.connect lo traen prohibido. El evento
+    # sqlite3.connect/handle llega antes de que la conexión esté lista para esto.
+    real_connect = sqlite3.connect
+
+    def connect(*a: Any, **kw: Any) -> sqlite3.Connection:
+        db = real_connect(*a, **kw)
+        db.set_authorizer(lambda action, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_ATTACH
+                          else sqlite3.SQLITE_OK)
+        if hasattr(db, "setlimit"):
+            db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        return db
+
+    sqlite3.connect = connect
 
     if hasattr(subprocess, "_fork_exec"):
         subprocess._fork_exec = no_fork_exec

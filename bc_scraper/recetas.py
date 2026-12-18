@@ -65,6 +65,8 @@ def read(name: str) -> str:
 
 
 def save(name: str, code: str, replace: bool = False) -> Path:
+    if name.startswith("_"):  # p. ej. _ultima: la usa el código suelto y no aparece en la lista
+        raise ValueError(f"El nombre de una receta no puede empezar con '_': '{name}'.")
     path = _path(name)
     compile(code, f"{name}.py", "exec")  # SyntaxError si no compila
     if path.exists() and not replace:

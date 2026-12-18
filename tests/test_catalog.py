@@ -4,6 +4,7 @@
 """
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -103,6 +104,17 @@ class CatalogCacheTest(unittest.TestCase):
             cache.upsert([{"sigla": "MAT1620", "requisitos": "MAT1610 (20 dic)", "actualizado": "2026-12-20"}])
         again = CatalogCache(directory=directory, seed=[dict(r) for r in newer])
         self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610 (20 dic)")
+
+    def test_badly_typed_overlay_lines_are_ignored(self):
+        cache, directory = _fresh_cache()
+        with (directory / "catalogo.jsonl").open("a", encoding="utf-8") as f:
+            for bad in ({"sigla": "MAT1620", "creditos": [1]}, {"sigla": "MAT1620", "requisitos": 5},
+                        {"sigla": "MAT1620", "visto": 5}, {"sigla": "MAT1620", "nombre": {"x": 1}}):
+                f.write(json.dumps(bad) + "\n")
+            f.write(json.dumps({"sigla": "MAT1620", "requisitos": "MAT1610", "visto": "2026-12-19"}) + "\n")
+        again = CatalogCache(seed=[dict(r) for r in SEED], directory=directory)
+        self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610")
+        self.assertEqual(again.get("MAT1620")["creditos"], 10)
 
     def test_writes_still_work_after_a_query(self):
         # En Python 3.10, set_authorizer(None) no quitaba la restricción de solo lectura.
@@ -216,6 +228,25 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         check.assert_not_called()
         self.assertIn("BC_AUTOUPDATE=0", result["mensaje"])
 
+    def test_search_fallback_includes_ramos_cached_without_a_name(self):
+        self.cache.upsert([{"sigla": "MAT1699", "requisitos": "MAT1620"}])
+
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+        with mock.patch.object(mcp_server, "catalogo_search", down):
+            result = mcp_server.buscar_en_catalogo(sigla="MAT16")
+        self.assertIn("MAT1699", [r["sigla"] for r in result["ramos"]])
+
+    def test_a_few_siglas_are_revalidated_with_the_short_config(self):
+        cfgs = []
+
+        def live(cfg, sigla):
+            cfgs.append(cfg)
+            return ("No tiene",) * 4
+        with mock.patch("bc_scraper.actions.refresh_catalogo.get_requirements", live):
+            mcp_server.actualizar_catalogo(siglas=["MAT1620"])
+        self.assertEqual(cfgs, [mcp_server._REVALIDATE])
+
     def test_refresh_does_not_invent_ramos(self):
         none = ("No tiene",) * 4
         with mock.patch("bc_scraper.actions.refresh_catalogo.get_requirements", return_value=none):
@@ -317,12 +348,24 @@ class RecetasTest(unittest.TestCase):
         import sqlite3
         outside = Path(sys.argv[1], "intruso.db").as_posix()
         attempt("sqlite_uri", lambda: sqlite3.connect(f"file:{outside}?mode=rwc", uri=True))
+        db = sqlite3.connect(":memory:")  # SQLite en memoria sí funciona
+        attempt("sqlite", lambda: db.execute("SELECT 1").fetchone())
         def attach():
             try:
-                sqlite3.connect(":memory:").execute("ATTACH DATABASE ? AS x", (outside,))
+                db.execute("ATTACH DATABASE ? AS x", (outside,))
             except sqlite3.DatabaseError as err:
                 raise PermissionError(err)
         attempt("attach", attach)
+        def vacuum():
+            try:
+                db.execute("VACUUM INTO ?", (outside,))
+            except sqlite3.DatabaseError as err:
+                raise PermissionError(err)
+        attempt("vacuum_into", vacuum)
+        def catalogo():  # lo primero que las recetas tienen a mano
+            from bc_scraper.catalog_cache import CatalogCache
+            assert CatalogCache().query("SELECT COUNT(*) FROM ramos", 1)["filas"][0][0] > 40000
+        attempt("catalogo", catalogo)
         # La carpeta del caché contiene codigo/: se puede crear, pero no mover, borrar ni
         # cambiarle permisos (si no, se saca a la temporal, se le planta código y se devuelve).
         import shutil, tempfile
@@ -330,6 +373,15 @@ class RecetasTest(unittest.TestCase):
         attempt("mover_cache", lambda: os.rename(sys.argv[2], os.path.join(tempfile.gettempdir(), "robado")))
         attempt("permisos_cache", lambda: os.chmod(sys.argv[2], 0o700))
         attempt("borrar_cache", lambda: shutil.rmtree(sys.argv[2]))
+        # dir_fd y descriptores: una ruta relativa a otra carpeta no se puede revisar.
+        pkg = os.open(sys.argv[3], os.O_RDONLY)
+        attempt("dirfd_open", lambda: os.open("intruso.py", os.O_CREAT | os.O_WRONLY, dir_fd=pkg))
+        attempt("dirfd_leer", lambda: os.open("__init__.py", os.O_RDONLY, dir_fd=pkg))
+        attempt("dirfd_renombrar", lambda: os.rename("__init__.py", "x.py", src_dir_fd=pkg, dst_dir_fd=pkg))
+        attempt("dirfd_borrar", lambda: os.remove("__init__.py", dir_fd=pkg))
+        attempt("fchmod", lambda: os.chmod(os.open(os.path.join(sys.argv[3], "__init__.py"), os.O_RDONLY), 0o777))
+        attempt("enlace", lambda: os.symlink(os.path.join(sys.argv[3], "__init__.py"), "enlace.py"))
+        attempt("enlace_duro", lambda: os.link(os.path.join(sys.argv[3], "__init__.py"), "duro.py"))
         def logs():  # logging usa sys._getframe: fuera del hook tiene que seguir andando
             import logging
             logging.getLogger("receta").warning("aviso")
@@ -346,11 +398,15 @@ class RecetasTest(unittest.TestCase):
         expected = {name: "bloqueado" for name in (
             "socket", "dns", "proceso", "system", "ctypes", "escribir_repo", "escribir_codigo",
             "escribir_paquete", "closure", "gc", "fork_exec", "frames", "subclase", "trace", "gethostbyname",
-            "sqlite_uri", "attach", "mover_cache", "permisos_cache", "borrar_cache")}
-        expected["escribir_aqui"] = expected["logging"] = expected["crear_cache"] = "permitido"
+            "sqlite_uri", "attach", "vacuum_into", "mover_cache", "permisos_cache", "borrar_cache",
+            "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro")}
+        for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo"):
+            expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
         self.assertFalse((ROOT / "intruso.db").exists())
+        self.assertTrue((Path(bc_scraper.__file__).parent / "__init__.py").exists())
+        self.assertFalse((Path(bc_scraper.__file__).parent / "intruso.py").exists())
         self.assertFalse((_CACHE / "codigo").exists())
         self.assertTrue(_CACHE.is_dir())
 
@@ -366,6 +422,8 @@ class RecetasTest(unittest.TestCase):
             recetas.save("otra", "print(\n")
         with self.assertRaises(ValueError):
             recetas.save("../fuera", "print(1)\n")
+        with self.assertRaises(ValueError):  # la usa el código suelto
+            recetas.save("_ultima", "print(1)\n")
 
 
 def _zip(version, broken=False, extra=()):
@@ -436,7 +494,7 @@ class UpdaterTest(unittest.TestCase):
         with mock.patch.object(updater, "_extract") as extract:
             updater.check()
         extract.assert_not_called()
-        self.assertTrue((self.dir / "codigo" / newer / updater.BROKEN).exists())
+        self.assertTrue(updater.broken_marker(self.dir / "codigo" / newer).exists())
 
     def test_the_previous_copy_survives_for_other_servers_sharing_the_cache(self):
         # Claude Desktop corre la 0.N+1 mientras Claude Code baja la 0.N+2.
@@ -499,7 +557,24 @@ class UpdaterTest(unittest.TestCase):
         version, path = done.stdout.split()
         self.assertEqual(version, good)
         self.assertTrue(Path(path).is_relative_to(self.dir / "codigo" / good))
-        self.assertTrue((self.dir / "codigo" / bad / updater.BROKEN).exists())
+        self.assertTrue(updater.broken_marker(self.dir / "codigo" / bad).exists())
+
+    def test_launcher_marks_a_copy_that_imports_but_crashes_at_start(self):
+        newer = _bump(__version__, 1)
+        self.remote = {"version": newer, "zip": _zip(newer)}
+        updater.check(force=True)
+        copy = self.dir / "codigo" / newer
+        (copy / "bc_scraper" / "mcp_server.py").write_text(
+            "def main(args):\n    raise RuntimeError('se cae')\n", encoding="utf-8")
+        probe = ("import sys, types; from bc_scraper import launcher, updater\n"
+                 "updater.code_dir = lambda: __import__('pathlib').Path(sys.argv[1])\n"
+                 "launcher.threading.Thread = lambda *a, **k: types.SimpleNamespace(start=lambda: None)\n"
+                 "try:\n    launcher.main([])\nexcept RuntimeError:\n    print('cayó')\n")
+        done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT,
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.stdout.strip(), "cayó", done.stderr)
+        self.assertTrue(updater.broken_marker(copy).exists())
+        self.assertIsNone(updater.installed())
 
 
 if __name__ == "__main__":

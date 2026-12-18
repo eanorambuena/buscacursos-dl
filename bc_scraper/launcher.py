@@ -9,6 +9,8 @@ import importlib
 import os
 import sys
 import threading
+import time
+from pathlib import Path
 from typing import List, Optional
 
 from . import updater
@@ -36,6 +38,9 @@ def _load_server(auto: bool):
     return importlib.import_module("bc_scraper.mcp_server")
 
 
+STARTUP_GRACE = 60  # una copia que se cae antes de esto no arranca: se marca como fallida
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     args = sys.argv[1:] if argv is None else argv
     auto = os.environ.get("BC_AUTOUPDATE", "1") != "0" and "--http" not in args
@@ -44,7 +49,16 @@ def main(argv: Optional[List[str]] = None) -> None:
         # El actualizador de la versión que quedó cargada (puede ser la nueva).
         fresh = importlib.import_module("bc_scraper.updater")
         threading.Thread(target=fresh.check, name="actualizar-buscacursos", daemon=True).start()
-    server.main(args)
+    started = time.monotonic()
+    try:
+        server.main(args)
+    except Exception as err:
+        # Importó pero se cae al partir: la próxima vez se usa la anterior (o la instalada).
+        copy = Path(server.__file__).resolve().parent.parent
+        if auto and copy.parent == updater.code_dir().resolve() and \
+                time.monotonic() - started < STARTUP_GRACE:
+            updater.mark_broken(copy, f"{type(err).__name__}: {err}")
+        raise
 
 
 if __name__ == "__main__":

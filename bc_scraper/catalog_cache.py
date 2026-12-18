@@ -29,6 +29,7 @@ log = logging.getLogger("scraper")
 
 FIELDS = ("sigla", "nombre", "creditos", "escuela", "nivel", "vigente",
           "requisitos", "relacion", "restricciones", "equivalencias", "actualizado")
+_INT_FIELDS = ("creditos", "vigente")
 SCHEMA = """
 CREATE TABLE ramos (
     sigla TEXT PRIMARY KEY, nombre TEXT, creditos INTEGER, escuela TEXT, nivel TEXT,
@@ -52,6 +53,21 @@ _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTIO
 
 def _today() -> str:
     return datetime.date.today().isoformat()
+
+
+def _valid(r: Any) -> bool:
+    """Una línea del overlay con los tipos del esquema (una receta puede escribir ese archivo:
+    una línea mal formada se ignora en vez de romper el caché en cada inicio)."""
+    if not isinstance(r, dict) or not isinstance(r.get("sigla"), str):
+        return False
+    if not isinstance(r.get("visto", ""), str):
+        return False
+    for k in FIELDS:
+        v = r.get(k)
+        ok = (type(v) is int or type(v) is bool) if k in _INT_FIELDS else isinstance(v, str)
+        if v is not None and not ok:
+            return False
+    return True
 
 
 def _seen(r: Dict[str, Any]) -> str:
@@ -146,7 +162,7 @@ class CatalogCache:
                     r = json.loads(line)
                 except ValueError:  # una línea cortada por un cierre a medias
                     continue
-                if isinstance(r, dict) and isinstance(r.get("sigla"), str):
+                if _valid(r):
                     lines.append(r)
         return lines
 

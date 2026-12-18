@@ -10,6 +10,7 @@ que vino instalada. Solo se publica lo que sube de versión: un commit a medias 
 
 Solo usa la biblioteca estándar y requests: corre antes de cargar el servidor.
 """
+import hashlib
 import io
 import json
 import logging
@@ -35,7 +36,7 @@ CHECK_EVERY = 24 * 3600
 MAX_ZIP = 50 * 1024 * 1024
 TMP_TTL = 3600  # una descarga a medias de otro proceso se respeta durante una hora
 OK = "verificada"  # archivo que marca una copia lista para usarse
-BROKEN = "falla"   # archivo que marca una copia que no arrancó
+BROKEN = "falla"   # archivo que marca una copia que no arrancó (con este Python, ver broken_marker)
 _VERSION = re.compile(r'^__version__\s*=\s*["\']([0-9]+(?:\.[0-9]+)*)["\']', re.M)
 
 log = logging.getLogger(__name__)
@@ -62,15 +63,21 @@ def installed() -> Optional[Path]:
             version = parse(path.name)
         except ValueError:
             continue
-        if version > parse(__version__) and (path / OK).exists() and not (path / BROKEN).exists():
+        if version > parse(__version__) and (path / OK).exists() and not broken_marker(path).exists():
             if best is None or version > best[0]:
                 best = (version, path)
     return best[1] if best else None
 
 
+def broken_marker(path: Path) -> Path:
+    """La marca de copia fallida de este Python: la extensión .mcpb y el plugin (uvx) pueden
+    compartir el caché con dependencias distintas, y lo que no arranca en uno sí puede en otro."""
+    return path / f"{BROKEN}-{hashlib.sha1(os.fsencode(sys.executable)).hexdigest()[:8]}"
+
+
 def mark_broken(path: Path, reason: str) -> None:
     try:
-        (path / BROKEN).write_text(reason, encoding="utf-8")
+        broken_marker(path).write_text(reason, encoding="utf-8")
     except OSError:
         pass
 
@@ -184,7 +191,7 @@ def _check(force: bool) -> Dict[str, Any]:
         _stamp().write_text(json.dumps({"fecha": time.strftime("%Y-%m-%d %H:%M"), "version": latest}),
                             encoding="utf-8")
         newest_local = parse(ready.name) if ready else parse(__version__)
-        if parse(latest) > newest_local and (force or not (code_dir() / latest / BROKEN).exists()):
+        if parse(latest) > newest_local and (force or not broken_marker(code_dir() / latest).exists()):
             # Una copia que el lanzador marcó como rota no se vuelve a bajar sola cada día
             # (al extraerla se borraría la marca); sí cuando el usuario lo pide.
             previous = ready

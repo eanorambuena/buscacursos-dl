@@ -243,7 +243,7 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
     except ToolError as err:  # sin Catálogo en vivo: lo que haya en el caché, con su fecha
         # Como Catálogo: la sigla puede estar en cualquier parte y el nombre sin tildes.
-        where = "FROM ramos WHERE sigla LIKE ? AND sin_tildes(nombre) LIKE ?"
+        where = "FROM ramos WHERE sigla LIKE ? AND sin_tildes(COALESCE(nombre, '')) LIKE ?"
         params = (f"%{sigla}%", f"%{sin_tildes(nombre.strip())}%")
         cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
                                 "ORDER BY sigla", limite, params)
@@ -353,6 +353,7 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
         job = refresh_catalogo.Refresh(_cache(), _CATALOG, alcance, siglas,
                                        prefijo=None if siglas else prefijo)
         if siglas and job.total <= _SYNC_REFRESH:
+            job.cfg = _REVALIDATE  # quien pregunta está esperando: un intento corto por ramo
             _refresh_job = job
     if _refresh_job is job:  # pocos ramos: en esta misma llamada
         return {**job.run().status(), "datos": _cache().stats()}
