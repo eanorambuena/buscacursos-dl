@@ -1,0 +1,120 @@
+# buscacursos-dl como servidor MCP
+
+Análisis de cómo simplificar el uso de la herramienta y del diseño elegido: un servidor MCP que expone el scraper a Claude con cambios mínimos y sin duplicar lógica.
+
+## 1. Punto de partida
+
+Hasta ahora, para obtener datos había que:
+
+1. Clonar el repo e instalar `requests` a mano (no había `pyproject.toml` ni `requirements.txt`).
+2. Copiar cookies del navegador a un archivo `.cred`. `main.py` además las imprime en el log.
+3. Correr `python3 main.py 2026-1 > stdout.txt 2> stderr.txt` y esperar horas.
+4. Limpiar `stdout.txt`, que mezcla líneas `course[...]`/`section[...]` con el JSON final. Por eso existen `get-json.py`, `merge.py` y `make-universal.py`.
+5. Buscar en un JSON de cientos de MB lo que de verdad se quería saber (un ramo, un horario, un requisito).
+
+Problemas encontrados al probar en vivo (diciembre 2026):
+
+| Problema | Efecto | Estado |
+|---|---|---|
+| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta en `get_text_raw`: nunca se cachea y se ignora si ya estaba en una caché antigua. El servidor MCP (`raise-on-challenge`) responde con `BotChallengeError` al primer intento; la CLI recibe la página como antes y sus parsers la leen como "sin datos" (p. ej. `quota: {}`), así que su salida no cambia en ningún modo |
+| `requests` sin `timeout` | Un socket colgado bloqueaba el scraper para siempre | `timeout=30` (configurable con `cfg["timeout"]`) |
+| Errores 5xx y respuestas cortas ("too many requests") quedaban en la caché | El reintento de 5 s leía la misma respuesta mala desde la caché | Los 5xx se reintentan sin cachearse; los 4xx se entregan como antes pero no se cachean; el reintento por respuesta corta ignora la caché (`refresh`) |
+| `log.log("retrying...")` sin nivel | `TypeError` dentro del manejador de errores | `log.info` |
+| Periodos antiguos (p. ej. `2024-1`) devuelven 0 resultados sin error | Parece que el ramo no existe | `bc_periods()` lee los periodos vigentes del selector de Buscacursos y el MCP los informa |
+| Sigla inexistente en Catálogo devuelve "No tiene" ×4 | Parece un ramo sin requisitos | El MCP confirma contra el catálogo antes de responder |
+| Construcción de curso/sección escrita inline en `CollectCourses` | Una segunda interfaz tendría que copiarla | `build_course` / `build_section` compartidos |
+| El texto de algunos programas trae `?` en vez de `ñ`/tildes | Viene así desde catalogo.uc.cl (el HTML ya trae el `?`) | Sin arreglo posible desde aquí |
+
+## 2. Alternativas evaluadas
+
+| Opción | Esfuerzo | A quién sirve | Contras |
+|---|---|---|---|
+| **A. Pulir la CLI** (argparse, `--out`, cookies por env, `pip install`) | Bajo | Quien ya programa | Sigue siendo un scrape masivo de horas para responder preguntas puntuales |
+| **B. Servidor MCP local (stdio)** | Bajo: un archivo adaptador + `pyproject.toml` | Usuarios de Claude Code y Claude Desktop | Necesita uv o Python en la máquina |
+| **C. Paquete MCPB** (`.mcpb`, instalación con doble clic en Claude Desktop) | Medio | Usuarios sin terminal | Con `server.type: "uv"` (manifest 0.4) no se empaqueta Python: Desktop instala las dependencias. Requiere una versión de Desktop que soporte manifest 0.4. El directorio de Anthropic ya no acepta envíos MCPB, así que se reparte por Releases |
+| **D. Conector remoto** (Streamable HTTP público) | Medio/alto: hosting, HTTPS, límites | claude.ai web y móvil, sin instalar nada | Hay que operar un servicio; la IP del servidor puede caer en la verificación anti-bots; límites de ~150 mil caracteres y 240 s por llamada |
+
+**Recomendación: B y C ahora (B como plugin de Claude Code/Cowork, C para el chat de Claude Desktop, sobre todo en Windows); D cuando haya hosting.** B entrega casi todo el valor (preguntas en lenguaje natural, datos en vivo) con un archivo nuevo. El mismo código ya soporta D (`--http`), así que llegar ahí es un tema de despliegue y no de código.
+
+## 3. Arquitectura
+
+```
+          adaptadores (entrada)                     núcleo
+ ┌──────────────────────────────┐   ┌──────────────────────────────────┐
+ │ main.py          (CLI, JSON) │──▶│ bc_scraper/actions               │
+ │ bc_scraper/mcp_server.py     │──▶│   build_course / build_section   │
+ │   (MCP: stdio o HTTP)        │   │   process_schedule, Collect*     │
+ └──────────────────────────────┘   ├──────────────────────────────────┤
+                                    │ bc_scraper/scraper (infra)       │
+                                    │   bc_search, bc_periods,         │
+                                    │   catalogo_search, requirements, │
+                                    │   programs, banner_quota         │
+                                    │   request: caché, reintentos,    │
+                                    │   timeout, BotChallengeError     │
+                                    └──────────────────────────────────┘
+```
+
+- **Regla de dependencia:** el servidor MCP depende del núcleo y el núcleo no sabe que existe MCP. `main.py` no cambió.
+- **Un solo esquema:** `build_course`/`build_section` producen el mismo formato que documenta el README. El MCP solo quita campos pesados (`req`, `program`, …) que se piden aparte.
+- **El servidor no hace scraping:** cada herramienta son unas 5–15 líneas que validan la entrada, llaman al scraper vía `_scrape()` y traducen las fallas a `ToolError` con un mensaje accionable.
+- **Caché:** el catálogo, los requisitos y los programas se cachean en memoria por proceso; las secciones, vacantes y periodos siempre se consultan frescos. No se escribe `.requestcache` desde el MCP.
+- **stdout limpio:** en stdio, stdout es el canal del protocolo; todo el logging va a stderr.
+
+## 4. Diseño de las herramientas
+
+Basado en [Writing effective tools for agents](https://www.anthropic.com/engineering/writing-tools-for-agents) y en la [especificación MCP de tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools):
+
+| Principio | Cómo se aplica |
+|---|---|
+| Pocas herramientas, alineadas con tareas reales | 6 herramientas que responden preguntas de estudiantes, en vez de exponer los 5 endpoints crudos |
+| Nombres sin ambigüedad, en el idioma del dominio | `buscar_secciones`, `obtener_requisitos`; parámetros `sigla`, `nrc`, `periodo` |
+| Valores por defecto sensatos | `periodo` omitido = periodo actual (leído de Buscacursos, no hardcodeado) |
+| Entradas validadas | Siglas, NRC y periodos se validan con expresiones regulares antes de armar URLs; vacío o con caracteres raros → error que muestra un ejemplo |
+| Respuestas acotadas | `limite` en `buscar_secciones` (30 por defecto) y `buscar_en_catalogo` (50), máx. 200, con `truncado: true`; requisitos y programa van por separado para no inflar cada búsqueda (Claude Code avisa sobre 10 mil tokens) |
+| Errores accionables | "Buscacursos ya no ofrece el periodo 2024-1. Periodos disponibles: 2026-3, 2026-2, 2026-1."; "La sigla ZZZ9999 no existe en Catálogo UC; búscala con `buscar_en_catalogo`." |
+| Contexto del dominio una sola vez | Las `instructions` del servidor explican siglas, periodos (3 = TAV) y el formato de horario `l3` |
+| Anotaciones | Todas con `readOnlyHint: true` y `openWorldHint: true`, así el cliente sabe que son seguras |
+| Salida estructurada | Los tipos de retorno generan `outputSchema`; el cliente recibe JSON validado además del texto |
+| Latencia | Las herramientas usan 2 intentos con timeout de 15 s (la CLI sigue con 10 intentos y 30 s). Lo normal es responder en pocos segundos. Si la UC no responde, una herramienta puede tardar minutos: `buscar_secciones` encadena hasta 4 requests más una pausa de 5 s, y el timeout de `requests` limita cada conexión y cada lectura, no la respuesta completa. Algunos clientes cortan antes (el SDK de TypeScript usa 60 s por defecto); en ese caso el error es del cliente y basta reintentar |
+| Privacidad | `BC_COOKIES` solo se envía a Buscacursos (no a Catálogo UC) y nunca se registra en los logs |
+
+## 5. Verificación realizada
+
+Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
+
+- `initialize` y `list_tools`: 6 herramientas, todas con `outputSchema` y anotaciones.
+- `listar_periodos` → `2026-3` (actual), `2026-2`, `2026-1`.
+- `buscar_secciones(sigla="IIC")` → secciones con el horario ya decodificado; `sigla="iic2233"` se normaliza.
+- `buscar_secciones(periodo="2024-1")` → error que lista los periodos válidos.
+- `buscar_en_catalogo(nombre="programación")` → 80 ramos, cortados a `limite`; `sigla="MAT"` → 747 ramos, cortados a 50.
+- `buscar_en_catalogo`, `obtener_requisitos("IIC2233")` (`IIC1103 o IIC1102`, equivalencia `(IIC1222)`) y `obtener_programa` → OK.
+- `obtener_requisitos("ZZZ9999")` → error "no existe en Catálogo UC"; `obtener_programa("ZZZ9999")` → error "no tiene programa".
+- Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
+- `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
+- Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
+- `python -m unittest discover tests`: 39 pruebas sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+
+### Instalación en un computador vacío
+
+`scripts/mcp-smoke.sh <comando>` habla MCP por stdio usando solo bash: `initialize`, `tools/list`, `listar_periodos`, `obtener_requisitos("IIC2233")` y una búsqueda con tildes, para comprobar UTF-8 en Windows. Se corrió así:
+
+| Entorno | Plugin (`uvx --from <zip de GitHub>`) | Extensión `.mcpb` (`uv run --directory <ext> server.py`) |
+|---|---|---|
+| Debian sin Python, sin git, sin uv | falla: `uvx: command not found` (uv es el único requisito) | n/a (lo pone Claude Desktop) |
+| Debian sin Python ni git, con solo uv | OK (uv bajó CPython 3.15) | OK |
+| GitHub Actions `windows-latest`, uv con el instalador oficial, `UV_PYTHON_PREFERENCE=only-managed` y caché de uv y Pythons vacíos en cada paso | OK (uv bajó su Python por defecto) | OK |
+| GitHub Actions `ubuntu-latest` y `macos-latest`, igual | OK | OK |
+
+Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (de 12 MB a menos de 200 kB). La extensión `.mcpb` lleva un `uv.lock` generado al armarla, y un `.python-version` (3.12), así que fija las versiones de las dependencias y de Python (si no, uv tomaría el Python más nuevo, para el que quizá no hay wheels de `pywin32`), y sus archivos van con LF aunque se arme en Windows; el plugin, en cambio, sigue `main` (ver paso siguiente 5). La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. Que Claude Desktop ponga uv para las extensiones de tipo `uv` (manifest 0.4) lo dice la especificación MCPB; aquí se probó el mismo comando, no la app.
+
+## 6. Pasos siguientes (en orden de valor/esfuerzo)
+
+1. **Publicar en PyPI** (`uv build && uv publish`). La instalación queda en `uvx buscacursos-mcp` y, si se quiere, se puede registrar en el [MCP Registry](https://github.com/modelcontextprotocol/registry).
+2. **CLI como entry point** (`buscacursos-dl = ...`) leyendo `BC_COOKIES` además de `.cred`, sin imprimir las cookies en el log y con argparse. Es un cambio aislado en `main.py`.
+3. **Reemplazar los cinco bucles anidados de "drill-down"** de `CollectCourses.collect` (letra → letra → letra → dígito → dígito) por una función recursiva; hoy repiten la misma lógica en cada nivel.
+4. **Conector remoto para claude.ai**:
+   ```bash
+   buscacursos-mcp --http --host 0.0.0.0 --port 8000 --allowed-host mcp.ejemplo.cl
+   ```
+   Pon HTTPS delante (Cloudflare Tunnel, Fly.io, Railway, …) y agrega `https://mcp.ejemplo.cl/mcp` en Settings → Connectors → Add custom connector. Sin autenticación, cualquiera con la URL puede usarlo; como solo lee datos públicos el riesgo es bajo, pero conviene limitar la tasa de llamadas. **No configures `BC_COOKIES` en un despliegue público sin autenticación**: cualquiera estaría consultando la UC con la sesión de quien entregó esas cookies.
+5. **Fijar versiones**: el plugin descarga el zip de `main`; tras publicar un tag `vX.Y.Z` conviene apuntarlo a ese tag (o a PyPI) para que una instalación no cambie sola.

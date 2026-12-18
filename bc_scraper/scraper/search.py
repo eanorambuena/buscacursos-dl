@@ -1,3 +1,4 @@
+import re
 from html.parser import HTMLParser
 from time import sleep
 from .request import get_text
@@ -123,7 +124,20 @@ def bc_search(cfg, query: str, period: str, nrc: bool = False):
     if len(resp) < 1000:
         log.warn("Too many request prevention")
         sleep(5)
-        resp = get_text(cfg, url)
+        resp = get_text({**cfg, "refresh": True}, url)
 
     parser.feed(resp)
     return parser.courses
+
+
+# Periods
+_PERIOD_OPTION = re.compile(r'<option value="(\d{4}-\d)"([^>]*)>([^<]*)')
+
+
+def bc_periods(cfg) -> List[Dict[str, Union[str, bool]]]:
+    """Periodos que Buscacursos ofrece hoy en su selector (los antiguos no responden)."""
+    html = get_text(cfg, "https://buscacursos.uc.cl/")
+    return [
+        {"periodo": value, "nombre": name.strip(), "actual": "selected" in attrs}
+        for value, attrs, name in _PERIOD_OPTION.findall(html)
+    ]

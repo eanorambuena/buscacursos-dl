@@ -60,13 +60,13 @@ class _CatalogoParser(HTMLParser):
 
 
 # Search
-def catalogo_search(cfg, query: str):
+def catalogo_search(cfg, query: str, name: str = ""):
     parser = _CatalogoParser()
     url = f"https://catalogo.uc.cl/index.php?Itemid=378"
     params = {
         "cod_unidad_academ": "",
         "sigla": query,
-        "nom_curso": "",
+        "nom_curso": name,
         "nivel": "",
         "vigencia": "2",
         "Buscar": "Buscar",
@@ -80,7 +80,7 @@ def catalogo_search(cfg, query: str):
     if len(resp) < 1000:
         log.warn("Too many request prevention")
         sleep(5)
-        resp = post_text(cfg, url, params)
+        resp = post_text({**cfg, "refresh": True}, url, params)
 
     parser.feed(resp)
     return parser.courses

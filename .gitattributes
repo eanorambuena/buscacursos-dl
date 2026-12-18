@@ -1,0 +1,8 @@
+# Logs de scraping antiguos: fuera de los zips de GitHub que baja el plugin (uvx --from …/archive/….zip).
+/checkpoint.catalogo.*.txt export-ignore
+/siglascatalogo.*.txt export-ignore
+# El .mcpb del release se arma en Windows y se publica para todos: sin CRLF en lo que lleva adentro.
+/mcpb/** text eol=lf
+/bc_scraper/** text eol=lf
+/LICENSE text eol=lf
+*.sh text eol=lf

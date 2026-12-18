@@ -1,0 +1,56 @@
+{
+  "manifest_version": "0.4",
+  "name": "buscacursos-uc",
+  "display_name": "Buscacursos UC",
+  "version": "0.2.0",
+  "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.",
+  "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Las vacantes por escuela necesitan cookies de un navegador que haya pasado la verificación anti-bots de buscacursos.uc.cl; el resto de las herramientas funciona sin ellas.",
+  "author": {
+    "name": "eanorambuena",
+    "url": "https://github.com/eanorambuena"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eanorambuena/buscacursos-dl"
+  },
+  "homepage": "https://github.com/eanorambuena/buscacursos-dl",
+  "documentation": "https://github.com/eanorambuena/buscacursos-dl/blob/main/docs/MCP.md",
+  "support": "https://github.com/eanorambuena/buscacursos-dl/issues",
+  "server": {
+    "type": "uv",
+    "entry_point": "server.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--directory", "${__dirname}", "server.py"],
+      "env": {
+        "BC_COOKIES": "${user_config.bc_cookies}"
+      }
+    }
+  },
+  "tools": [
+    {"name": "listar_periodos", "description": "Periodos académicos que Buscacursos permite consultar hoy."},
+    {"name": "buscar_secciones", "description": "Secciones de un periodo por sigla, prefijo o NRC: profesores, horario, sala y vacantes."},
+    {"name": "buscar_en_catalogo", "description": "Ramos de Catálogo UC por sigla, prefijo o nombre."},
+    {"name": "obtener_requisitos", "description": "Prerrequisitos, restricciones y equivalencias de un ramo."},
+    {"name": "obtener_programa", "description": "Programa oficial del ramo."},
+    {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa (requiere cookies)."}
+  ],
+  "user_config": {
+    "bc_cookies": {
+      "type": "string",
+      "title": "Cookies de Buscacursos (opcional)",
+      "description": "Solo para consultar vacantes por escuela: cookies de un navegador que abrió buscacursos.uc.cl y pasó su verificación anti-bots. Déjalo vacío para usar el resto de las herramientas.",
+      "sensitive": true,
+      "required": false,
+      "default": ""
+    }
+  },
+  "compatibility": {
+    "platforms": ["win32", "darwin", "linux"],
+    "runtimes": {
+      "python": ">=3.10"
+    }
+  },
+  "keywords": ["uc", "buscacursos", "catalogo", "cursos", "horarios"],
+  "license": "MIT"
+}

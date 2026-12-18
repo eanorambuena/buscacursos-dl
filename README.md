@@ -20,6 +20,33 @@ Esto permite obtener todo el universo de siglas del catálogo UC (vigentes y no 
 
 Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para descargar en [releases](https://github.com/negamartin/buscacursos-dl/releases) como archivos `.json` gigantes.
 
+## Usar con Claude (MCP)
+
+Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" lo instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
+
+- **Claude Desktop (chat normal), sin instalar nada más**: descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) (desde la versión `v0.2.0`) y ábrelo con doble clic (o arrástralo a Configuración → Extensiones). Claude Desktop descarga Python y las dependencias por su cuenta (aún no probado dentro de la app).
+- **Claude Code o Cowork, como plugin** (requiere [uv](https://docs.astral.sh/uv/getting-started/installation/); en Windows `winget install --id=astral-sh.uv -e`):
+
+  ```
+  /plugin marketplace add eanorambuena/buscacursos-dl
+  /plugin install buscacursos-uc@buscacursos-dl
+  ```
+
+  En Cowork: **Agregar → Agregar marketplace** → `eanorambuena/buscacursos-dl`.
+
+Detalles, requisitos y lo que la instalación no puede resolver están en [plugins/buscacursos-uc/README.md](plugins/buscacursos-uc/README.md). Si clonaste el repo, el archivo `.mcp.json` ya registra el servidor para el proyecto: basta con abrir `claude` en la carpeta y aceptarlo.
+
+| Herramienta | Qué hace |
+|---|---|
+| `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
+| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
+| `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
+| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias. |
+| `obtener_programa` | Texto del programa del curso. |
+| `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |
+
+`obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y guárdalas en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en la variable de entorno `BC_COOKIES` si lanzas el servidor a mano). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
+
 ## Correr el scraper
 
 El primer paso es clonar el repositorio:

@@ -1,0 +1,330 @@
+"""Pruebas sin red de las piezas compartidas por la CLI y el servidor MCP.
+
+    python -m unittest discover tests
+"""
+
+import asyncio
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bc_scraper import mcp_server
+from bc_scraper.actions.collect import CollectCourses, build_course, build_section
+from bc_scraper.actions.schedule import process_schedule
+from bc_scraper.scraper import request, search, search_catalogo
+from mcp.server.mcpserver.exceptions import ToolError
+
+RAW_SECTION = {
+    "nrc": "10026", "initials": "IIC1103", "section": 1, "name": "Introducción a la Programación",
+    "credits": 10, "school": "Ingeniería", "area": "", "category": "", "format": "Presencial",
+    "campus": "San Joaquín", "teachers": "Ricardo Urvina", "is_english": False,
+    "is_removable": False, "is_special": False, "total_quota": 140, "available_quota": 140,
+    "schedule": "\nROW: L-W:1,2<>CLAS<>(Por Asignar)<>\nROW: V:4<>LAB<>B12<><>",
+}
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_expands_days_and_modules(self):
+        self.assertEqual(process_schedule(RAW_SECTION["schedule"]), {
+            "l1": ["CLAS", "(Por Asignar)"], "l2": ["CLAS", "(Por Asignar)"],
+            "w1": ["CLAS", "(Por Asignar)"], "w2": ["CLAS", "(Por Asignar)"],
+            "v4": ["LAB", "B12"],
+        })
+
+
+class BuildersTest(unittest.TestCase):
+    def test_course_has_cli_schema(self):
+        course = build_course(RAW_SECTION, "programa", ("IIC1102", "No tiene", "No tiene", "No tiene"))
+        self.assertEqual(course["req"], "IIC1102")
+        self.assertEqual(course["program"], "programa")
+        self.assertEqual(course["sections"], {})
+
+    def test_section_parses_schedule(self):
+        section = build_section(RAW_SECTION, {"Libres": 3})
+        self.assertEqual(section["quota"], {"Libres": 3})
+        self.assertEqual(section["schedule"]["v4"], ["LAB", "B12"])
+
+
+class PeriodsTest(unittest.TestCase):
+    def test_parses_selector(self):
+        html = ('<option value="2026-3" selected>2026 TAV</option>'
+                '<option value="2026-2" >2026 Segundo Semestre</option>')
+        with mock.patch.object(search, "get_text", return_value=html):
+            self.assertEqual(search.bc_periods({}), [
+                {"periodo": "2026-3", "nombre": "2026 TAV", "actual": True},
+                {"periodo": "2026-2", "nombre": "2026 Segundo Semestre", "actual": False},
+            ])
+
+
+CHALLENGE = "<title>Verificación de Seguridad</title>"
+
+
+class BotChallengeTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(request.cache, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_challenge_is_raised_without_retry_or_cache(self):
+        fetch = mock.Mock(return_value=CHALLENGE)
+        with self.assertRaises(request.BotChallengeError):
+            request.get_text_raw({"raise-on-challenge": True}, "https://x", "k-challenge", fetch)
+        fetch.assert_called_once()
+        self.assertNotIn("k-challenge", request.cache)
+
+    def test_cli_gets_challenge_page_as_before_but_uncached(self):
+        fetch = mock.Mock(return_value=CHALLENGE)
+        self.assertEqual(request.get_text_raw({}, "https://x", "k-cli", fetch), CHALLENGE)
+        fetch.assert_called_once()
+        self.assertNotIn("k-cli", request.cache)
+
+    def test_client_error_pages_are_returned_but_not_cached(self):
+        fetch = mock.Mock(side_effect=request.ClientErrorPage(429, "lento"))
+        self.assertEqual(request.get_text_raw({}, "https://x", "k-4xx", fetch), "lento")
+        fetch.assert_called_once()
+        self.assertNotIn("k-4xx", request.cache)
+
+    def test_retries_are_configurable(self):
+        fetch = mock.Mock(side_effect=OSError("red caída"))
+        with mock.patch.object(request, "sleep"), self.assertRaises(Exception):
+            request.get_text_raw({"tries": 2, "disable-cache": True}, "https://x", "k", fetch)
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_cached_challenge_pages_are_refetched(self):
+        request.cache["k-old"] = CHALLENGE
+        fetch = mock.Mock(return_value="datos")
+        self.assertEqual(request.get_text_raw({}, "https://x", "k-old", fetch), "datos")
+
+    def test_short_response_retry_skips_cache(self):
+        request.cache["k-short"] = "corta"
+        fetch = mock.Mock(return_value="fresca")
+        self.assertEqual(request.get_text_raw({"refresh": True}, "https://x", "k-short", fetch), "fresca")
+        self.assertEqual(request.cache["k-short"], "fresca")
+
+    def test_server_errors_are_retried_and_not_cached(self):
+        fetch = mock.Mock(side_effect=[request.ServerError("502"), "ok"])
+        with mock.patch.object(request, "sleep"):
+            self.assertEqual(request.get_text_raw({"tries": 2}, "https://x", "k-5xx", fetch), "ok")
+        self.assertEqual(request.cache["k-5xx"], "ok")
+
+    def test_timeout_comes_from_cfg(self):
+        resp = mock.Mock(status_code=200, text="ok")
+        with mock.patch.object(request.requests, "get", return_value=resp) as get:
+            request.get_text({"timeout": 7, "disable-cache": True}, "https://x")
+        self.assertEqual(get.call_args.kwargs["timeout"], 7)
+
+    def test_post_timeout_comes_from_cfg(self):
+        resp = mock.Mock(status_code=200, text="ok")
+        with mock.patch.object(request.requests, "post", return_value=resp) as post:
+            request.post_text({"timeout": 9, "disable-cache": True}, "https://x", {"a": "b"})
+        self.assertEqual(post.call_args.kwargs["timeout"], 9)
+
+    def test_real_5xx_response_is_retried(self):
+        responses = [mock.Mock(status_code=503, text="caída"), mock.Mock(status_code=200, text="ok")]
+        with mock.patch.object(request.requests, "get", side_effect=responses) as get, \
+                mock.patch.object(request, "sleep"):
+            self.assertEqual(request.get_text({"tries": 2}, "https://x/5xx"), "ok")
+        self.assertEqual(get.call_count, 2)
+
+
+class CliChallengeTest(unittest.TestCase):
+    """La CLI conserva su comportamiento previo cuando la UC pide la verificación anti-bots."""
+
+    def test_quota_challenge_keeps_section_without_quota(self):
+        collector = CollectCourses()
+        page = mock.Mock(status_code=403, text=CHALLENGE)
+        with mock.patch.object(request.requests, "get", return_value=page), \
+                mock.patch.dict(request.cache, clear=True), mock.patch("builtins.print"), \
+                mock.patch("bc_scraper.scraper.banner.sleep"):
+            collector.process_courses({"fetch-quota": True}, [RAW_SECTION], "2026-1")
+        self.assertEqual(collector.courses["IIC1103"]["sections"]["1"]["quota"], {})
+
+
+class McpServerTest(unittest.TestCase):
+    def test_failure_log_does_not_leak_cookies(self):
+        def boom(cfg, sigla):
+            raise OSError("red caída")
+        with self.assertLogs("scraper", "ERROR") as logs, self.assertRaises(ToolError):
+            mcp_server._scrape(boom, {"cookies": "SECRETO=1"}, "IIC2233")
+        self.assertNotIn("SECRETO", "\n".join(logs.output))
+        self.assertIn("IIC2233", "\n".join(logs.output))
+
+    def test_rejects_blank_or_malformed_codes(self):
+        for call in (lambda: mcp_server.obtener_requisitos(" "),
+                     lambda: mcp_server.obtener_programa("IIC2233&x=1"),
+                     lambda: mcp_server.obtener_vacantes(""),
+                     lambda: mcp_server.buscar_secciones(nrc="12a"),
+                     lambda: mcp_server.buscar_en_catalogo()):
+            with self.assertRaises(ToolError):
+                call()
+
+    def test_buscar_secciones_groups_and_truncates(self):
+        second = {**RAW_SECTION, "nrc": "10027", "section": 2}
+        with mock.patch.object(mcp_server, "bc_search", return_value=[RAW_SECTION, second]):
+            result = mcp_server.buscar_secciones(sigla="iic1103", periodo="2026-1", limite=1)
+        self.assertEqual(result["total_secciones"], 2)
+        self.assertTrue(result["truncado"])
+        section = result["cursos"]["IIC1103"]["sections"]["1"]
+        self.assertEqual(section["available_quota"], 140)
+        self.assertNotIn("quota", section)
+        self.assertNotIn("req", result["cursos"]["IIC1103"])
+
+    def test_catalog_search_by_name(self):
+        with mock.patch.object(search_catalogo, "post_text", return_value="x" * 1000) as post:
+            mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertEqual(post.call_args.args[2]["nom_curso"], "programación")
+        self.assertEqual(post.call_args.args[2]["sigla"], "")
+
+    def test_catalog_search_is_bounded(self):
+        rows = [{"initials": f"IIC{i:04}"} for i in range(300)]
+        with mock.patch.object(mcp_server, "catalogo_search", return_value=rows):
+            result = mcp_server.buscar_en_catalogo(sigla="IIC", limite=500)
+        self.assertEqual((result["total"], len(result["ramos"]), result["truncado"]), (300, 200, True))
+
+    def test_missing_program_is_an_error(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="Programa de curso no disponible"), \
+                self.assertRaises(ToolError):
+            mcp_server.obtener_programa("ZZZ9999")
+
+    def test_sigla_and_nrc_together_is_an_error(self):
+        with self.assertRaises(ToolError):
+            mcp_server.buscar_secciones(sigla="IIC2233", nrc="10026", periodo="2026-1")
+
+    def test_catalog_requests_carry_no_buscacursos_cookies(self):
+        self.assertNotIn("cookies", mcp_server._CATALOG)
+
+    def test_mcp_raises_on_challenge(self):
+        self.assertTrue(mcp_server._CATALOG["raise-on-challenge"])
+        self.assertTrue(mcp_server._LIVE["raise-on-challenge"])
+
+    def test_challenge_error_points_to_the_plugin_setting(self):
+        # Quien instaló el plugin o la extensión no maneja variables de entorno.
+        def blocked(cfg):
+            raise request.BotChallengeError("x")
+        with self.assertRaisesRegex(ToolError, "Cookies de Buscacursos"):
+            mcp_server._scrape(blocked, {})
+
+    def test_catalog_challenge_does_not_ask_for_buscacursos_cookies(self):
+        # Catálogo se consulta sin cookies: pegarlas no lo desbloquearía.
+        def blocked(cfg):
+            raise request.BotChallengeError("x")
+        with self.assertRaises(ToolError) as ctx:
+            mcp_server._scrape(blocked, mcp_server._CATALOG)
+        self.assertIn("Catálogo UC", str(ctx.exception))
+        self.assertNotIn("cookies", str(ctx.exception).lower())
+
+    def test_program_is_plain_text(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
+            self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")
+
+    def test_unknown_sigla_requirements_is_an_error(self):
+        with mock.patch.object(mcp_server, "get_requirements", return_value=("No tiene",) * 4), \
+                mock.patch.object(mcp_server, "catalogo_search", return_value=[]), \
+                self.assertRaises(ToolError):
+            mcp_server.obtener_requisitos("ZZZ9999")
+
+    def test_no_sections_in_current_period_fetches_periods_once(self):
+        periods = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods) as bc_periods, \
+                mock.patch.object(mcp_server, "bc_search", return_value=[]):
+            result = mcp_server.buscar_secciones(sigla="IIC2233")
+        self.assertEqual(bc_periods.call_count, 1)
+        self.assertIn("aviso", result)
+
+    def test_no_sections_in_retired_period_lists_valid_ones(self):
+        periods = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
+                mock.patch.object(mcp_server, "bc_search", return_value=[]), \
+                self.assertRaisesRegex(ToolError, "2026-3"):
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+
+    def test_current_period_falls_back_to_first(self):
+        periods = [{"periodo": "2026-2", "nombre": "x", "actual": False}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=periods):
+            self.assertEqual(mcp_server._current_period(), "2026-2")
+        with mock.patch.object(mcp_server, "bc_periods", return_value=[]), self.assertRaises(ToolError):
+            mcp_server._current_period()
+
+
+class DistributionTest(unittest.TestCase):
+    """El plugin de Claude, la extensión .mcpb y el servidor deben decir lo mismo."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def _json(self, rel):
+        return json.loads((self.ROOT / rel).read_text(encoding="utf-8"))
+
+    def test_versions_match_pyproject(self):
+        version = re.search(r'^version = "(.+)"', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+        self.assertEqual(self._json("mcpb/manifest.json")["version"], version)
+        self.assertEqual(self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["version"], version)
+
+    def test_mcpb_lists_exactly_the_server_tools(self):
+        served = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
+        listed = {t["name"] for t in self._json("mcpb/manifest.json")["tools"]}
+        self.assertEqual(listed, served)
+
+    def test_plugin_runs_from_github_archive_without_git(self):
+        spec = self._json("plugins/buscacursos-uc/.mcp.json")["mcpServers"]["buscacursos"]
+        self.assertEqual(spec["command"], "uvx")
+        source = spec["args"][spec["args"].index("--from") + 1]
+        # Un zip de GitHub no necesita git en el computador del usuario (git+https sí).
+        self.assertRegex(source, r"^https://github\.com/eanorambuena/buscacursos-dl/archive/.+\.zip$")
+        self.assertEqual(spec["args"][-1], "buscacursos-mcp")
+        self.assertEqual(spec["env"]["BC_COOKIES"], "${user_config.bc_cookies}")
+
+    def test_cookie_settings_are_optional_everywhere(self):
+        for opt in (self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["userConfig"]["bc_cookies"],
+                    self._json("mcpb/manifest.json")["user_config"]["bc_cookies"]):
+            self.assertTrue(opt["sensitive"])
+            self.assertEqual(opt["default"], "")  # sin default, Cowork ignora la variable
+
+    def test_plugin_declares_the_hosts_uv_downloads_python_from(self):
+        hosts = set(self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["network"]["hosts"])
+        self.assertLessEqual({"releases.astral.sh", "release-assets.githubusercontent.com",
+                              "objects.githubusercontent.com"}, hosts)
+
+    def test_github_archive_skips_scrape_logs_but_keeps_the_server(self):
+        # El plugin baja el zip de GitHub en cada instalación: sin los ~50 MB de logs.
+        if shutil.which("git") is None or not (self.ROOT / ".git").exists():
+            self.skipTest("sin git")
+        def ignored(path):
+            out = subprocess.run(["git", "check-attr", "export-ignore", "--", path], cwd=self.ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+            return out.strip().endswith(": set")
+        for big in ("checkpoint.catalogo.stdout.txt", "checkpoint.catalogo.stderr.txt",
+                    "siglascatalogo.stdout.txt", "siglascatalogo.stderr.txt"):
+            self.assertTrue(ignored(big), big)
+        for needed in ("pyproject.toml", "bc_scraper/mcp_server.py", "LICENSE"):
+            self.assertFalse(ignored(needed), needed)
+
+    def test_mcpb_pins_a_python_its_lock_has_wheels_for(self):
+        # Sin .python-version, uv elige el CPython más nuevo y el uv.lock publicado (pywin32 solo trae
+        # wheels) dejaría de instalarse en Windows cuando salga una versión nueva de Python.
+        spec = importlib.util.spec_from_file_location("build_mcpb", self.ROOT / "scripts" / "build_mcpb.py")
+        build = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(build)
+        self.assertIn(".python-version", build.FILES)
+        pinned = (self.ROOT / "mcpb" / ".python-version").read_text(encoding="utf-8").strip()
+        self.assertRegex(pinned, r"^3\.1[0-3]$")  # versiones con wheels de todas las dependencias
+        floor = re.search(r'requires-python = ">=3\.(\d+)"', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(int(pinned.split(".")[1]), int(floor[1]))
+
+    def test_mcpb_files_use_lf_even_when_built_on_windows(self):
+        # El .mcpb del release se arma en el runner de Windows y se publica para todos los sistemas.
+        if shutil.which("git") is None or not (self.ROOT / ".git").exists():
+            self.skipTest("sin git")
+        for path in ("mcpb/server.py", "mcpb/manifest.json", "mcpb/.python-version",
+                     "bc_scraper/mcp_server.py", "LICENSE", "scripts/mcp-smoke.sh"):
+            out = subprocess.run(["git", "check-attr", "eol", "--", path], cwd=self.ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertTrue(out.strip().endswith(": lf"), out)
+
+
+if __name__ == "__main__":
+    unittest.main()

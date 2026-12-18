@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "buscacursos": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip",
+        "buscacursos-mcp"
+      ],
+      "env": {
+        "BC_COOKIES": "${user_config.bc_cookies}"
+      }
+    }
+  }
+}

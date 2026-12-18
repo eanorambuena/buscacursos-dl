@@ -1,0 +1,14 @@
+{
+  "name": "buscacursos-dl",
+  "owner": {
+    "name": "buscacursos-dl"
+  },
+  "description": "Plugins para consultar Buscacursos y Catálogo UC desde Claude.",
+  "plugins": [
+    {
+      "name": "buscacursos-uc",
+      "source": "./plugins/buscacursos-uc",
+      "description": "Secciones, horarios, vacantes, requisitos y programas de los cursos de la UC."
+    }
+  ]
+}

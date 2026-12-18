@@ -1,0 +1,111 @@
+# Al empujar un tag vX.Y.Z, si todo pasa, publica en Releases el mismo
+# buscacursos-uc.mcpb que se probó en Windows. Corre también cada semana, para
+# detectar si una versión nueva de una dependencia rompe la instalación.
+#
+# Instala el servidor MCP como lo haría alguien en su computador, solo con uv:
+# sin el Python del runner (UV_PYTHON_PREFERENCE=only-managed), con la caché de
+# uv y los Pythons de uv vacíos en cada prueba, y sin clonar nada para el plugin.
+# Cubre las dos formas de distribución:
+#   - plugin de Claude (Claude Code / Cowork): uvx --from <zip de GitHub>
+#   - extensión .mcpb (Claude Desktop): uv run --directory <extensión> server.py
+name: Instalación limpia
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+      SOURCE_ZIP: https://github.com/${{ github.repository }}/archive/${{ github.event.pull_request.head.sha || github.sha }}.zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar uv con el instalador oficial (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+          "$HOME\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Instalar uv con el instalador oficial (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: bash 4+ para scripts/mcp-smoke.sh (macOS trae bash 3.2)
+        if: runner.os == 'macOS'
+        run: brew install bash
+
+      - name: Pruebas sin red
+        run: uv run --python 3.12 python -m unittest discover tests
+
+      # Cada prueba de instalación parte con la caché de uv y sus Pythons vacíos,
+      # como un computador nuevo: no reutiliza lo que bajaron los pasos anteriores.
+      - name: Plugin de Claude (uvx desde el zip de GitHub)
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/limpio-plugin/cache
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-plugin/python
+        run: scripts/mcp-smoke.sh uvx --from "$SOURCE_ZIP" buscacursos-mcp
+
+      - name: Armar la extensión .mcpb
+        run: |
+          uv run --python 3.12 python scripts/build_mcpb.py
+          npx -y @anthropic-ai/mcpb@2 validate build/mcpb/manifest.json
+          npx -y @anthropic-ai/mcpb@2 pack build/mcpb build/buscacursos-uc.mcpb
+          uv run --no-project --python 3.12 python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" build/buscacursos-uc.mcpb "$RUNNER_TEMP/buscacursos-uc"
+
+      - name: Extensión .mcpb (como la ejecuta Claude Desktop)
+        env:
+          UV_CACHE_DIR: ${{ runner.temp }}/limpio-mcpb/cache
+          UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-mcpb/python
+        run: scripts/mcp-smoke.sh uv run --directory "$RUNNER_TEMP/buscacursos-uc" server.py
+
+      - name: Publicar la extensión como artefacto
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: buscacursos-uc.mcpb
+          path: build/buscacursos-uc.mcpb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Comprobar que el tag coincide con la versión
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(jq -r .version mcpb/manifest.json)" \
+            || { echo "El tag $GITHUB_REF_NAME no coincide con la versión de mcpb/manifest.json"; exit 1; }
+      - name: Bajar la extensión validada y probada en Windows
+        uses: actions/download-artifact@v4
+        with:
+          name: buscacursos-uc.mcpb
+          path: build
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" build/buscacursos-uc.mcpb --generate-notes

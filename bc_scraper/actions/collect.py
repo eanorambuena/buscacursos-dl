@@ -11,6 +11,40 @@ import json
 log = logging.getLogger("scraper")
 
 
+def build_course(c: dict, program: str = "", requirements=("", "", "", "")) -> dict:
+    """Curso en el formato de salida documentado (sin secciones aún)."""
+    req, conn, restr, equiv = requirements
+    return {
+        "name": c["name"],
+        "credits": c["credits"],
+        "req": req,
+        "conn": conn,
+        "restr": restr,
+        "equiv": equiv,
+        "program": program,
+        "school": c["school"],
+        "area": c["area"],
+        "category": c["category"],
+        "sections": {},
+    }
+
+
+def build_section(c: dict, quota: dict) -> dict:
+    """Sección en el formato de salida documentado, con el horario ya procesado."""
+    return {
+        "nrc": c["nrc"],
+        "teachers": c["teachers"],
+        "schedule": process_schedule(c["schedule"]),
+        "format": c["format"],
+        "campus": c["campus"],
+        "is_english": c["is_english"],
+        "is_removable": c["is_removable"],
+        "is_special": c["is_special"],
+        "total_quota": c["total_quota"],
+        "quota": quota,
+    }
+
+
 class CollectCourses:
     processed_initials: Dict[str, bool]
     processed_nrcs: Dict[str, bool]
@@ -50,19 +84,8 @@ class CollectCourses:
                         req, con, restr, equiv = get_requirements(cfg, c["initials"])
 
                     # Save Course
-                    self.courses[c["initials"]] = {
-                        "name": c["name"],
-                        "credits": c["credits"],
-                        "req": req,
-                        "conn": con,
-                        "restr": restr,
-                        "equiv": equiv,
-                        "program": program,
-                        "school": c["school"],
-                        "area": c["area"],
-                        "category": c["category"],
-                        "sections": {},
-                    }
+                    self.courses[c["initials"]] = build_course(
+                        c, program, (req, con, restr, equiv))
                     print(
                         f"course[{c['initials']}]: {json.dumps(self.courses[c['initials']])}")
                     self.new_courses += 1
@@ -75,18 +98,8 @@ class CollectCourses:
                     quota = banner_quota(cfg, c["nrc"], period)
 
                 # Save Section
-                self.courses[c["initials"]]["sections"][str(c["section"])] = {
-                    "nrc": c["nrc"],
-                    "teachers": c["teachers"],
-                    "schedule": process_schedule(c["schedule"]),
-                    "format": c["format"],
-                    "campus": c["campus"],
-                    "is_english": c["is_english"],
-                    "is_removable": c["is_removable"],
-                    "is_special": c["is_special"],
-                    "total_quota": c["total_quota"],
-                    "quota": quota,
-                }
+                self.courses[c["initials"]]["sections"][str(c["section"])] = build_section(
+                    c, quota)
                 print(
                     f"section[{c['initials']}][{c['section']}]: {json.dumps(self.courses[c['initials']]['sections'][str(c['section'])])}")
                 self.new_sections += 1
