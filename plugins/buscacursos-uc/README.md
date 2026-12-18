@@ -56,4 +56,4 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 
 ## Cookies (opcional)
 
-El desglose de vacantes por escuela está detrás de una verificación anti-bots de la UC. Si lo necesitas, abre buscacursos.uc.cl en tu navegador, copia sus cookies y guárdalas en la opción **"Cookies de Buscacursos"** (la extensión y el plugin la piden al instalar y la guardan como dato sensible). El resto de las herramientas funciona sin cookies.
+El desglose de vacantes por escuela está detrás de una verificación anti-bots de la UC. Si lo necesitas, abre buscacursos.uc.cl en tu navegador, copia sus cookies y guárdalas en la opción **"Cookies de Buscacursos"** (la extensión y el plugin la piden al instalar y la guardan como dato sensible). El resto de las herramientas funciona sin cookies. Esta parte no se ha probado con cookies reales: si la UC ata la verificación al navegador (por ejemplo, a su User-Agent), copiar las cookies podría no bastar.

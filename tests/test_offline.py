@@ -208,6 +208,15 @@ class McpServerTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "Cookies de Buscacursos"):
             mcp_server._scrape(blocked, {})
 
+    def test_catalog_challenge_does_not_ask_for_buscacursos_cookies(self):
+        # Catálogo se consulta sin cookies: pegarlas no lo desbloquearía.
+        def blocked(cfg):
+            raise request.BotChallengeError("x")
+        with self.assertRaises(ToolError) as ctx:
+            mcp_server._scrape(blocked, mcp_server._CATALOG)
+        self.assertIn("Catálogo UC", str(ctx.exception))
+        self.assertNotIn("cookies", str(ctx.exception).lower())
+
     def test_program_is_plain_text(self):
         with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
             self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")

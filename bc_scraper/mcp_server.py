@@ -74,6 +74,11 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any) -> T:
     try:
         return fn(cfg, *args)
     except BotChallengeError as err:
+        if cfg is _CATALOG:  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
+            raise ToolError(
+                "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
+                f"Reintenta en unos minutos. Detalle: {err}"
+            ) from err
         raise ToolError(
             "La UC bloqueó la consulta con su verificación anti-bots. Abre buscacursos.uc.cl "
             "en un navegador, copia sus cookies y pégalas en la opción «Cookies de Buscacursos» "
