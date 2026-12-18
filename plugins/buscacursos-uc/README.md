@@ -6,7 +6,7 @@ Hay dos formas de instalarlo, según dónde uses Claude. La CI "Instalación lim
 
 ## Claude Desktop (chat normal): extensión `.mcpb`
 
-1. Descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) (aparece desde la versión `v0.2.0`).
+1. Descarga `buscacursos-uc.mcpb` desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/).
 2. Ábrelo con doble clic, o en Claude Desktop ve a **Configuración → Extensiones** y arrástralo ahí.
 3. Pulsa **Instalar**. Según la especificación MCPB, Claude Desktop descarga Python y las dependencias por su cuenta: no hay que instalar nada más. Necesita una versión de Claude Desktop que soporte extensiones de tipo `uv` (manifest 0.4); si la tuya no la acepta, actualízala o usa el plugin.
 

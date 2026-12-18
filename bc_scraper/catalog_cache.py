@@ -2,12 +2,15 @@
 
 Parte de una foto que viene con el paquete (`data/catalogo.jsonl.gz`) y le superpone
 lo que el usuario ya actualizó (`catalogo.jsonl` en su carpeta de caché, una línea por
-ramo actualizado; la última gana). Cada ramo guarda la fecha en que se leyeron sus
-requisitos (`actualizado`), para que quien responda pueda decir de cuándo es el dato.
+ramo actualizado, con la fecha en que se leyó en `visto`). Una línea solo se aplica si
+no es más vieja que lo que ya hay: así una foto más nueva, de una versión posterior,
+le gana a lo que el usuario leyó antes. Cada ramo guarda la fecha en que se leyeron
+sus requisitos (`actualizado`), para que quien responda pueda decir de cuándo es el dato.
 
 No hace consultas a la red: eso lo hacen los casos de uso (`actions/refresh_catalogo.py`)
 y el servidor MCP, que llaman a `upsert` con lo que traen.
 """
+import datetime
 import gzip
 import json
 import logging
@@ -43,12 +46,23 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
+_MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
+_READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
+
+
+def _today() -> str:
+    return datetime.date.today().isoformat()
+
+
+def _seen(r: Dict[str, Any]) -> str:
+    """Fecha en que se leyó un registro (las líneas antiguas del overlay no traen `visto`)."""
+    return r.get("visto") or r.get("actualizado") or ""
 
 
 def default_dir() -> Path:
     """Carpeta de caché del usuario (BC_CACHE_DIR la reemplaza)."""
     if os.environ.get("BC_CACHE_DIR"):
-        return Path(os.environ["BC_CACHE_DIR"])
+        return Path(os.environ["BC_CACHE_DIR"]).expanduser().resolve()
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
     elif sys.platform == "darwin":
@@ -82,32 +96,81 @@ class CatalogCache:
         self._db = sqlite3.connect(":memory:", check_same_thread=False)
         self._db.executescript(SCHEMA)
         self._db.create_function("sin_tildes", 1, sin_tildes, deterministic=True)
+        # El autorizador y el límite de tiempo quedan puestos siempre y se activan solo en
+        # `query` (en Python 3.10, set_authorizer(None) no los quitaba). ATTACH nunca.
+        self._read_only = False
+        self._deadline = 0.0
+        self._db.set_authorizer(self._authorize)
+        self._db.set_progress_handler(lambda: self._read_only and time.monotonic() > self._deadline, 10000)
+        if hasattr(self._db, "setlimit"):  # Python 3.11+
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_TEXT)
+            self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         self._overlay: Optional[Path] = None
+        self._seen: Dict[str, str] = {}  # siglas que vienen del overlay y cuándo se leyeron
 
         records: Dict[str, Dict[str, Any]] = {r["sigla"]: r for r in (seed_records() if seed is None else seed)}
-        lines = 0
+        lines: List[Dict[str, Any]] = []
         directory = default_dir() if directory is None else directory
         try:
             directory.mkdir(parents=True, exist_ok=True)
             self._overlay = directory / "catalogo.jsonl"
-            if self._overlay.exists():
-                with self._overlay.open(encoding="utf-8") as f:
-                    for line in f:
-                        try:
-                            r = json.loads(line)
-                        except ValueError:  # una línea cortada por un cierre a medias
-                            continue
-                        records[r["sigla"]] = {**records.get(r["sigla"], {}), **r}
-                        lines += 1
+            lines = self._read_overlay()
         except OSError as err:  # sin carpeta escribible: el caché vive solo en memoria
             log.warning("caché del catálogo solo en memoria: %s", err)
             self._overlay = None
+        for line in lines:
+            merged = self._merge(records.get(line["sigla"]), line)
+            if merged is not None:
+                records[line["sigla"]] = merged
 
         for r in records.values():
             self._insert(r, fresh=True)
         self._db.commit()
-        if self._overlay and lines > _COMPACT_EVERY:
+        if self._overlay and len(lines) > len(self._seen) + _COMPACT_EVERY:
             self._compact()
+
+    def _authorize(self, action: int, *_: Any) -> int:
+        if action == sqlite3.SQLITE_ATTACH or (self._read_only and action not in _READ_ONLY):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    # --- overlay ---------------------------------------------------------------------
+
+    def _read_overlay(self) -> List[Dict[str, Any]]:
+        if not self._overlay or not self._overlay.exists():
+            return []
+        lines = []
+        with self._overlay.open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:  # una línea cortada por un cierre a medias
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("sigla"), str):
+                    lines.append(r)
+        return lines
+
+    def _merge(self, current: Optional[Dict[str, Any]], line: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """`current` con la línea del overlay encima, o None si la línea es más vieja."""
+        sigla, seen = line["sigla"], _seen(line)
+        if current is not None and seen < self._seen.get(sigla, current.get("actualizado") or ""):
+            return None
+        self._seen[sigla] = seen
+        return {**(current or {}), **{k: v for k, v in line.items() if k in FIELDS}}
+
+    def reload(self) -> None:
+        """Aplica lo que otro proceso (p. ej. una receta) agregó al overlay."""
+        with self._lock:
+            try:
+                lines = self._read_overlay()
+            except OSError as err:
+                log.warning("no se pudo releer el caché del catálogo: %s", err)
+                return
+            for line in lines:
+                merged = self._merge(self.get(line["sigla"]), line)
+                if merged is not None:
+                    self._insert(merged)
+            self._db.commit()
 
     # --- escritura -------------------------------------------------------------------
 
@@ -118,12 +181,14 @@ class CatalogCache:
         """
         with self._lock:
             changed, modified = [], []
+            today = _today()
             for r in records:
                 old = self.get(r["sigla"]) or {}
                 merged = {**old, **{k: v for k, v in r.items() if k in FIELDS}}
                 if merged != old:
                     self._insert(merged)
-                    changed.append({k: v for k, v in r.items() if k in FIELDS})
+                    changed.append({**{k: v for k, v in r.items() if k in FIELDS}, "visto": today})
+                    self._seen[r["sigla"]] = today
                     if old and any(merged[k] != old.get(k) for k in merged if k != "actualizado"):
                         modified.append(r["sigla"])
             self._db.commit()
@@ -150,11 +215,22 @@ class CatalogCache:
         self._db.executemany("INSERT INTO equivalencias VALUES (?, ?)", [(sigla, s) for s in sorted(equiv)])
 
     def _compact(self) -> None:
-        tmp = self._overlay.with_suffix(".tmp")
-        with self._lock, tmp.open("w", encoding="utf-8", newline="\n") as f:
-            for r in self.dump():
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        os.replace(tmp, self._overlay)
+        """Reescribe el overlay con una línea por ramo que vino de él (no con toda la foto)."""
+        tmp = self._overlay.with_name(f".catalogo.{os.getpid()}.tmp")
+        try:
+            with self._lock, tmp.open("w", encoding="utf-8", newline="\n") as f:
+                for sigla, seen in sorted(self._seen.items()):
+                    r = self.get(sigla)
+                    if r:
+                        f.write(json.dumps({**{k: v for k, v in r.items() if v is not None}, "visto": seen},
+                                           ensure_ascii=False) + "\n")
+            os.replace(tmp, self._overlay)
+        except OSError as err:  # otro proceso lo tiene abierto (Windows) o no hay permiso: otra vez será
+            log.warning("no se pudo compactar el caché del catálogo: %s", err)
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     # --- lectura ---------------------------------------------------------------------
 
@@ -182,21 +258,15 @@ class CatalogCache:
 
     def query(self, sql: str, max_rows: int, params: Iterable[Any] = ()) -> Dict[str, Any]:
         """Ejecuta un SELECT de solo lectura; corta a los `max_rows` primeros y a los 5 s."""
-        deadline = time.monotonic() + _QUERY_SECONDS
         with self._lock:
-            self._db.set_authorizer(_read_only)
-            self._db.set_progress_handler(lambda: time.monotonic() > deadline, 10000)
+            self._deadline = time.monotonic() + _QUERY_SECONDS
+            self._read_only = True
             try:
                 cur = self._db.execute(sql, tuple(params))
                 rows = cur.fetchmany(max_rows + 1)
                 columns = [d[0] for d in cur.description or ()]
+                cur.close()
             finally:
-                self._db.set_authorizer(None)
-                self._db.set_progress_handler(None, 0)
+                self._read_only = False
         return {"columnas": columns, "filas": [list(r) for r in rows[:max_rows]],
                 "truncado": len(rows) > max_rows}
-
-
-def _read_only(action: int, *_: Any) -> int:
-    allowed = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
-    return sqlite3.SQLITE_OK if action in allowed else sqlite3.SQLITE_DENY

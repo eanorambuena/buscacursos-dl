@@ -33,6 +33,7 @@ VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/bc_scraper/__i
 ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
 CHECK_EVERY = 24 * 3600
 MAX_ZIP = 50 * 1024 * 1024
+TMP_TTL = 3600  # una descarga a medias de otro proceso se respeta durante una hora
 OK = "verificada"  # archivo que marca una copia lista para usarse
 BROKEN = "falla"   # archivo que marca una copia que no arrancó
 _VERSION = re.compile(r'^__version__\s*=\s*["\']([0-9]+(?:\.[0-9]+)*)["\']', re.M)
@@ -101,8 +102,10 @@ def _extract(blob: bytes, version: str) -> Path:
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         for info in archive.infolist():
             parts = info.filename.split("/")
-            # <repo>-<rama>/bc_scraper/...; nada fuera de bc_scraper, nada con '..'
-            if len(parts) < 3 or parts[1] != "bc_scraper" or info.is_dir() or ".." in parts:
+            # <repo>-<rama>/bc_scraper/...; nada fuera de bc_scraper, ni '..', ni rutas de
+            # Windows ('\\', 'C:') que se saldrían de la carpeta al unirlas
+            if len(parts) < 3 or parts[1] != "bc_scraper" or info.is_dir() or \
+                    any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts[1:]):
                 continue
             target = tmp.joinpath(*parts[1:])
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -129,10 +132,24 @@ def _extract(blob: bytes, version: str) -> Path:
     return final
 
 
+def _running_copy() -> Optional[Path]:
+    """La copia descargada desde la que corre este proceso (None si es la instalada)."""
+    here = Path(__file__).resolve().parent.parent
+    return here if here.parent == code_dir().resolve() else None
+
+
 def _cleanup(keep: Path) -> None:
+    """Borra las copias viejas, salvo `keep`, la que está corriendo y las descargas en curso."""
+    spare = {keep.resolve(), _running_copy()}
     for path in code_dir().iterdir():
-        if path != keep and path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+        try:
+            if not path.is_dir() or path.resolve() in spare:
+                continue
+            if path.name.startswith(".") and time.time() - path.stat().st_mtime < TMP_TTL:
+                continue  # otro servidor la está descargando
+        except OSError:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _stamp() -> Path:
@@ -160,13 +177,15 @@ def _check(force: bool) -> Dict[str, Any]:
         code_dir().mkdir(parents=True, exist_ok=True)
         latest = remote_version()
         status["version_en_repositorio"] = latest
+        # Se anota antes de descargar: si la versión nueva no arranca, se reintenta mañana
+        # (o cuando el usuario lo pida), no en cada inicio.
+        _stamp().write_text(json.dumps({"fecha": time.strftime("%Y-%m-%d %H:%M"), "version": latest}),
+                            encoding="utf-8")
         newest_local = parse(ready.name) if ready else parse(__version__)
         if parse(latest) > newest_local:
             ready = _extract(_get(ZIP_URL, 60), latest)
             status["version_descargada"] = ready.name
             _cleanup(ready)
-        _stamp().write_text(json.dumps({"fecha": time.strftime("%Y-%m-%d %H:%M"), "version": latest}),
-                            encoding="utf-8")
     except Exception as err:  # sin red, GitHub caído, zip malo: se sigue con lo que hay
         log.warning("no se pudo revisar actualizaciones: %s", err)
         status["error"] = f"{type(err).__name__}: {err}"

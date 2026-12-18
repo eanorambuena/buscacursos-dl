@@ -44,9 +44,12 @@ T = TypeVar("T")
 # Pocos reintentos y timeout corto: un cliente MCP espera segundos, no los minutos
 # de un scrape masivo. Ante la verificación anti-bots, error explicativo en vez de datos vacíos.
 _FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True}
-# Catálogo UC (catálogo, requisitos, programas): casi no cambia, caché en memoria.
-# Sin cookies: son de Buscacursos y Catálogo no las necesita.
-_CATALOG = dict(_FAST)
+# Catálogo UC (catálogo, requisitos, programas): siempre se vuelve a leer, porque lo que
+# se guarda es el caché del catálogo (`catalog_cache`), no las páginas. Sin cookies: son de
+# Buscacursos y Catálogo no las necesita.
+_CATALOG = {**_FAST, "disable-cache": True}
+# Revalidar un ramo mientras el usuario espera la respuesta: un intento, ~10 s como mucho.
+_REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
 # Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": os.environ.get("BC_COOKIES") or None, "disable-cache": True}
 
@@ -203,6 +206,7 @@ def buscar_secciones(
 _cache_instance: Optional[CatalogCache] = None
 _cache_lock = threading.Lock()
 _refresh_job: Optional[refresh_catalogo.Refresh] = None
+_refresh_lock = threading.Lock()
 
 
 def _cache() -> CatalogCache:
@@ -262,7 +266,7 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     cached = _cache().get(sigla)
     keys = ("requisitos", "relacion", "restricciones", "equivalencias")
     try:
-        req, conn, restr, equiv = _scrape(get_requirements, _CATALOG, sigla)
+        req, conn, restr, equiv = _scrape(get_requirements, _REVALIDATE, sigla)
     except ToolError as err:
         if not cached or not cached.get("actualizado"):
             raise
@@ -323,8 +327,8 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
     Indica `siglas` (lista), `prefijo` (p. ej. 'IIC': también descubre ramos nuevos) o
     `todo=true` (todo el catálogo, ~43.000 ramos: horas). Sin argumentos, informa el
     estado del caché y de la actualización en curso.
-    Hasta 40 ramos se actualizan en la misma llamada (unos segundos). Para más, la
-    primera llamada solo estima cuánto tardará: díselo al usuario y, si acepta, vuelve a
+    Hasta 40 `siglas` se actualizan en la misma llamada (unos segundos). Para más, o
+    para un prefijo, la primera llamada solo estima cuánto tardará: díselo al usuario y, si acepta, vuelve a
     llamar con `confirmar=true`; corre en segundo plano y su avance aparece en `datos`
     de `consultar_catalogo` o llamando a esta herramienta sin argumentos.
     Úsala solo si el usuario pide datos más recientes que los del caché.
@@ -332,17 +336,21 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
     global _refresh_job
     siglas = [_code(s, "siglas", _SIGLA, "IIC2233") for s in (siglas or []) if s.strip()]
     prefijo = _code(prefijo, "prefijo", _SIGLA, "IIC") if prefijo.strip() else ""
+    if prefijo and not prefijo[0].isalpha():  # Catálogo busca la sigla en cualquier parte: '1' trae miles
+        raise ToolError("El prefijo debe empezar con letras (p. ej. 'IIC' o 'MAT1').")
     if sum(map(bool, (siglas, prefijo, todo))) > 1:
         raise ToolError("Indica solo una de `siglas`, `prefijo` o `todo`.")
     if not (siglas or prefijo or todo):
         return {"datos": _cache_info()}
-    if _refresh_job is not None and not _refresh_job.fin:
-        return {"aviso": "Ya hay una actualización en curso; espera a que termine.", "datos": _cache_info()}
-
     alcance = "todo el catálogo" if todo else (f"prefijo {prefijo}" if prefijo else f"{len(siglas)} ramos")
-    job = refresh_catalogo.Refresh(_cache(), _CATALOG, alcance, siglas,
-                                   prefijo=None if siglas else prefijo)
-    if job.total <= _SYNC_REFRESH and not todo:
+    with _refresh_lock:  # una actualización a la vez
+        if _refresh_job is not None and not _refresh_job.fin:
+            return {"aviso": "Ya hay una actualización en curso; espera a que termine.", "datos": _cache_info()}
+        job = refresh_catalogo.Refresh(_cache(), _CATALOG, alcance, siglas,
+                                       prefijo=None if siglas else prefijo)
+        if siglas and job.total <= _SYNC_REFRESH:
+            _refresh_job = job
+    if _refresh_job is job:  # pocos ramos: en esta misma llamada
         return {**job.run().status(), "datos": _cache().stats()}
     if not confirmar:
         minutes = refresh_catalogo.estimate_seconds(job.total, 1000 if todo else 1) / 60
@@ -350,7 +358,10 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
                 "minutos_estimados": round(minutes, 1), "datos": _cache().stats(),
                 "mensaje": "Pregunta al usuario si quiere esperar ese tiempo (sigue usando el caché "
                            "mientras tanto) y, si acepta, llama de nuevo con confirmar=true."}
-    _refresh_job = job.start()
+    with _refresh_lock:
+        if _refresh_job is not None and not _refresh_job.fin:
+            return {"aviso": "Ya hay una actualización en curso; espera a que termine.", "datos": _cache_info()}
+        _refresh_job = job.start()
     return {"iniciada": True, **job.status()}
 
 
@@ -389,7 +400,7 @@ def listar_recetas(nombre: str = "") -> Dict[str, Any]:
 
 
 @server.tool(title="Guardar receta",
-             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True,
                                          idempotent_hint=True, open_world_hint=False))
 def guardar_receta(nombre: str, codigo: str, reemplazar: bool = False) -> Dict[str, Any]:
     """Guarda un script Python como receta para reusarlo con `ejecutar_receta(nombre=...)`.
@@ -413,8 +424,8 @@ _EJECUTAR_RECETA_DOC = inspect.cleandoc("""Corre una receta guardada (`nombre`) 
     responda la pregunta, p. ej. cruzar datos de varios ramos o periodos.
 
     Límites: solo puede conectarse a sitios de la UC (*.uc.cl), no puede lanzar otros
-    programas y solo escribe en su carpeta de trabajo (allí puede dejar archivos, p. ej.
-    un CSV) o en el caché del catálogo. No intentes saltarte estos límites ni usar otras
+    programas y solo escribe en la carpeta de recetas (en `salidas/` puede dejar archivos,
+    p. ej. un CSV), en la temporal o en el caché del catálogo. No intentes saltarte estos límites ni usar otras
     fuentes: si algo no se puede hacer con buscacursos-dl, díselo al usuario. Imprime solo
     lo necesario (la salida se corta a 20.000 caracteres). `argumentos` llega en sys.argv[1:].
     `segundos`: tiempo máximo (hasta 600). Si sirvió y es reusable, guárdala con
@@ -423,11 +434,10 @@ _EJECUTAR_RECETA_DOC = inspect.cleandoc("""Corre una receta guardada (`nombre`) 
 
 
 @server.tool(title="Ejecutar receta", description=_EJECUTAR_RECETA_DOC,
-             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False,
+             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True,
                                          idempotent_hint=False, open_world_hint=True))
 def ejecutar_receta(nombre: str = "", codigo: str = "", argumentos: Optional[List[str]] = None,
                     segundos: int = 120) -> Dict[str, Any]:
-    global _cache_instance
     if bool(nombre.strip()) == bool(codigo.strip()):
         raise ToolError("Indica `nombre` (receta guardada) o `codigo` (script suelto), uno de los dos.")
     before = recetas.cache_stamp()
@@ -438,9 +448,8 @@ def ejecutar_receta(nombre: str = "", codigo: str = "", argumentos: Optional[Lis
         raise ToolError(f"El código no compila: {err}") from err
     except (ValueError, OSError) as err:
         raise ToolError(str(err)) from err
-    if recetas.cache_stamp() != before:  # la receta actualizó el caché: se vuelve a cargar
-        with _cache_lock:
-            _cache_instance = None
+    if recetas.cache_stamp() != before:  # la receta actualizó el caché: se aplica lo que agregó
+        _cache().reload()
     return result
 
 
@@ -504,8 +513,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         server.run("stdio")
         return
 
-    # Por HTTP el servidor atiende a otros: no corre código ajeno en esta máquina.
-    for name in (*_RECETA_TOOLS, "actualizar_extension"):
+    # Por HTTP el servidor atiende a otros: no corre código ajeno en esta máquina ni
+    # deja que cualquiera lance horas de consultas a la UC.
+    for name in (*_RECETA_TOOLS, "actualizar_extension", "actualizar_catalogo"):
         server.remove_tool(name)
     security = None
     if args.allowed_host:

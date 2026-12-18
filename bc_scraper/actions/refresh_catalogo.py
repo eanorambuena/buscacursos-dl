@@ -15,6 +15,7 @@ CATALOGO_LIMIT = 1000  # Catálogo UC no devuelve más resultados por búsqueda
 _ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 WORKERS = 6
 RAMOS_POR_SEGUNDO = 4.0  # medido con WORKERS hilos; sirve para estimar
+_TEXTS = ("requisitos", "relacion", "restricciones", "equivalencias")
 
 
 def today() -> str:
@@ -86,7 +87,10 @@ class Refresh:
 
     def _one(self, sigla: str) -> None:
         try:
-            changed = self.cache.upsert([requirements(self.cfg, sigla)])
+            record = requirements(self.cfg, sigla)
+            if self.cache.get(sigla) is None and all(record[k] == "No tiene" for k in _TEXTS):
+                raise LookupError("no está en Catálogo UC")  # sigla inventada: no se guarda un ramo vacío
+            changed = self.cache.upsert([record])
         except Exception as err:  # una sigla que falla no detiene al resto
             log.warning("no se pudo actualizar %s: %s", sigla, err)
             changed, err_sigla = [], sigla

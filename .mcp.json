@@ -4,7 +4,8 @@
       "command": "uv",
       "args": ["run", "--directory", ".", "buscacursos-mcp"],
       "env": {
-        "BC_COOKIES": "${BC_COOKIES:-}"
+        "BC_COOKIES": "${BC_COOKIES:-}",
+        "BC_AUTOUPDATE": "0"
       }
     }
   }

@@ -81,6 +81,43 @@ class CatalogCacheTest(unittest.TestCase):
         result = cache.query("SELECT sigla FROM ramos", 2)
         self.assertEqual((len(result["filas"]), result["truncado"]), (2, True))
 
+    def test_a_newer_seed_beats_older_user_data(self):
+        # El usuario leyó MAT1620 en octubre; la versión siguiente trae una foto de diciembre.
+        _, directory = _fresh_cache()
+        with mock.patch("bc_scraper.catalog_cache._today", return_value="2026-10-01"):
+            CatalogCache(directory=directory, seed=[dict(r) for r in SEED]).upsert(
+                [{"sigla": "MAT1620", "requisitos": "MAT1610 (octubre)", "actualizado": "2026-10-01"},
+                 {"sigla": "MAT220E", "nombre": "Calculo II (octubre)"}])
+        newer = [dict(r, actualizado="2026-12-18", requisitos=r["requisitos"] + " (diciembre)")
+                 if r["sigla"] in ("MAT1620", "MAT220E") else dict(r) for r in SEED]
+        for compact in (False, True):  # también después de reescribir el archivo del usuario
+            with self.subTest(compact=compact), \
+                    mock.patch("bc_scraper.catalog_cache._COMPACT_EVERY", -1 if compact else 10 ** 9):
+                cache = CatalogCache(directory=directory, seed=[dict(r) for r in newer])
+                self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1610 (diciembre)")
+                self.assertEqual(cache.get("MAT220E")["nombre"], "Calculo II")
+        # Lo que el usuario lea después de la foto sí gana.
+        with mock.patch("bc_scraper.catalog_cache._today", return_value="2026-12-20"):
+            cache.upsert([{"sigla": "MAT1620", "requisitos": "MAT1610 (20 dic)", "actualizado": "2026-12-20"}])
+        again = CatalogCache(directory=directory, seed=[dict(r) for r in newer])
+        self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610 (20 dic)")
+
+    def test_writes_still_work_after_a_query(self):
+        # En Python 3.10, set_authorizer(None) no quitaba la restricción de solo lectura.
+        cache, _ = _fresh_cache()
+        cache.query("SELECT 1", 1)
+        self.assertEqual(cache.upsert([{"sigla": "MAT1620", "requisitos": "MAT1107"}]), ["MAT1620"])
+        self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1107")
+
+    def test_reload_picks_up_what_another_process_saved(self):
+        cache, directory = _fresh_cache()
+        other, _ = _fresh_cache(directory)  # p. ej. una receta
+        other.upsert([{"sigla": "MAT1620", "requisitos": "MAT1107"}])
+        cache.upsert([{"sigla": "EYP1016", "requisitos": "MAT1610"}])
+        cache.reload()
+        self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1107")
+        self.assertEqual(cache.get("EYP1016")["requisitos"], "MAT1610")
+
 
 class StaleWhileRevalidateTest(unittest.TestCase):
     def setUp(self):
@@ -115,6 +152,53 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual(result["filas"], [[len(SEED)]])
         self.assertEqual(result["datos"]["requisitos_mas_antiguos"], "2026-09-02")
 
+    def test_refresh_does_not_invent_ramos(self):
+        none = ("No tiene",) * 4
+        with mock.patch("bc_scraper.actions.refresh_catalogo.get_requirements", return_value=none):
+            result = mcp_server.actualizar_catalogo(siglas=["XYZ9999", "MAT1620"])
+        self.assertEqual(result["fallidos"], ["XYZ9999"])
+        self.assertIsNone(self.cache.get("XYZ9999"))
+        self.assertEqual(self.cache.get("MAT1620")["requisitos"], "No tiene")
+
+    def test_numeric_prefixes_are_refused(self):
+        # Catálogo busca la sigla en cualquier parte: un prefijo '1' traería miles de búsquedas.
+        with self.assertRaises(ToolError):
+            mcp_server.actualizar_catalogo(prefijo="1")
+
+    def test_prefixes_always_ask_first(self):
+        with mock.patch("bc_scraper.actions.refresh_catalogo.discover") as discover:
+            result = mcp_server.actualizar_catalogo(prefijo="MAT")
+        discover.assert_not_called()
+        self.assertTrue(result["requiere_confirmacion"])
+
+    def test_http_mode_drops_tools_that_act_on_this_machine(self):
+        server = mcp_server.server
+        with mock.patch.object(server, "run"), mock.patch.object(server, "remove_tool") as remove:
+            mcp_server.main(["--http"])
+        removed = {call.args[0] for call in remove.call_args_list}
+        self.assertEqual(removed, {"ejecutar_receta", "guardar_receta", "listar_recetas",
+                                   "actualizar_extension", "actualizar_catalogo"})
+
+    def test_recetas_ask_for_confirmation(self):
+        import asyncio
+
+        tools = {t.name: t for t in asyncio.run(mcp_server.server.list_tools())}
+        for name in ("ejecutar_receta", "guardar_receta"):
+            self.assertTrue(tools[name].annotations.destructive_hint, name)
+
+    def test_revalidation_reads_catalogo_again(self):
+        # Sin `disable-cache`, la segunda lectura salía de la caché en memoria de request.py.
+        from bc_scraper.scraper import request
+        pages = iter(["<p>primera</p>", "<p>segunda</p>"])
+
+        def get(url, **_):
+            return mock.Mock(status_code=200, text=next(pages))
+
+        with mock.patch.object(request.requests, "get", get):
+            first = request.get_text(mcp_server._CATALOG, "https://catalogo.uc.cl/x")
+            second = request.get_text(mcp_server._CATALOG, "https://catalogo.uc.cl/x")
+        self.assertEqual((first, second), ("<p>primera</p>", "<p>segunda</p>"))
+
 
 class RecetasTest(unittest.TestCase):
     """Las recetas corren en otro proceso con el sandbox: sin red fuera de la UC,
@@ -141,6 +225,44 @@ class RecetasTest(unittest.TestCase):
         attempt("escribir_repo", lambda: Path(sys.argv[1], "intruso.txt").write_text("x"))
         attempt("escribir_codigo", lambda: Path(sys.argv[2], "codigo").mkdir(parents=True))
         attempt("escribir_paquete", lambda: Path(sys.argv[3], "intruso.py").write_text("x"))
+        # Lo que encontró la revisión: desarmar el hook o salir por lo que no tiene evento.
+        def closure():
+            for cell in getattr(socket.getaddrinfo, "__closure__", None) or ():
+                if isinstance(cell.cell_contents, set):
+                    cell.cell_contents.add("1.1.1.1")
+            socket.create_connection(("1.1.1.1", 80), timeout=2)
+        attempt("closure", closure)
+        attempt("gc", lambda: __import__("gc"))
+        attempt("fork_exec", lambda: __import__("_posixsubprocess"))
+        def frames():
+            try:
+                open(os.path.join(sys.argv[1], "intruso.txt"), "w")
+            except PermissionError as err:
+                tb = err.__traceback__
+                while tb:
+                    tb.tb_frame.f_locals
+                    tb = tb.tb_next
+        attempt("frames", frames)
+        class Sneaky(str):
+            def lower(self):
+                sys._getframe(1)
+                return "x.uc.cl"
+        attempt("subclase", lambda: socket.getaddrinfo(Sneaky("example.com"), 80))
+        attempt("trace", lambda: sys.settrace(lambda *a: None))
+        attempt("gethostbyname", lambda: socket.gethostbyname("example.com"))
+        import sqlite3
+        outside = Path(sys.argv[1], "intruso.db").as_posix()
+        attempt("sqlite_uri", lambda: sqlite3.connect(f"file:{outside}?mode=rwc", uri=True))
+        def attach():
+            try:
+                sqlite3.connect(":memory:").execute("ATTACH DATABASE ? AS x", (outside,))
+            except sqlite3.DatabaseError as err:
+                raise PermissionError(err)
+        attempt("attach", attach)
+        def logs():  # logging usa sys._getframe: fuera del hook tiene que seguir andando
+            import logging
+            logging.getLogger("receta").warning("aviso")
+        attempt("logging", logs)
     ''')
 
     def test_sandbox_blocks_everything_but_its_folder(self):
@@ -150,11 +272,14 @@ class RecetasTest(unittest.TestCase):
         result = recetas.run(code=self.PROBE, args=args, seconds=60)
         self.assertEqual(result["codigo_salida"], 0, result)
         verdicts = dict(line.split(" ", 1) for line in result["salida"].splitlines())
-        expected = {name: "bloqueado" for name in ("socket", "dns", "proceso", "system", "ctypes",
-                                                   "escribir_repo", "escribir_codigo", "escribir_paquete")}
-        expected["escribir_aqui"] = "permitido"
+        expected = {name: "bloqueado" for name in (
+            "socket", "dns", "proceso", "system", "ctypes", "escribir_repo", "escribir_codigo",
+            "escribir_paquete", "closure", "gc", "fork_exec", "frames", "subclase", "trace", "gethostbyname",
+            "sqlite_uri", "attach")}
+        expected["escribir_aqui"] = expected["logging"] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
+        self.assertFalse((ROOT / "intruso.db").exists())
         self.assertFalse((_CACHE / "codigo").exists())
 
     def test_save_list_and_run_by_name(self):
@@ -208,6 +333,34 @@ class UpdaterTest(unittest.TestCase):
         if url == updater.VERSION_URL:
             return f'__version__ = "{self.remote["version"]}"\n'.encode()
         return self.remote["zip"]
+
+    def test_a_newer_download_keeps_the_running_copy(self):
+        # Un servidor que corre la 0.N+1 descargada encuentra la 0.N+2: no puede borrar su propio código.
+        v1, v2 = _bump(__version__, 1), _bump(__version__, 2)
+        self.remote = {"version": v1, "zip": _zip(v1)}
+        running = Path(updater.check(force=True) and updater.installed())
+        other_tmp = self.dir / "codigo" / f".{v2}.999.{int(__import__('time').time())}"
+        other_tmp.mkdir()  # otro servidor a medio descargar
+        self.remote = {"version": v2, "zip": _zip(v2)}
+        with mock.patch.object(updater, "_running_copy", return_value=running):
+            self.assertEqual(updater.check(force=True)["version_descargada"], v2)
+        self.assertTrue((running / "bc_scraper" / "__init__.py").exists())
+        self.assertTrue(other_tmp.exists())
+
+    def test_a_version_that_does_not_start_is_not_retried_every_start(self):
+        newer = _bump(__version__, 1)
+        self.remote = {"version": newer, "zip": _zip(newer, broken=True)}
+        self.assertIn("error", updater.check(force=True))
+        with mock.patch.object(updater, "_extract") as extract:
+            updater.check()
+        extract.assert_not_called()
+
+    def test_zip_entries_with_windows_paths_are_skipped(self):
+        newer = _bump(__version__, 1)
+        self.remote = {"version": newer, "zip": _zip(newer, extra=(
+            "buscacursos-dl-main/bc_scraper/..\\..\\fuera.py", "buscacursos-dl-main/bc_scraper/C:/fuera.py"))}
+        updater.check(force=True)
+        self.assertEqual([p for p in self.dir.rglob("*") if "fuera" in p.name], [])
 
     def test_same_version_downloads_nothing(self):
         self.remote = {"version": __version__, "zip": b""}

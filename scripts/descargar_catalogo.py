@@ -11,7 +11,7 @@ Se puede cortar y volver a correr: sigue donde quedó. Con todo descargado:
 
     python scripts/build_catalog_seed.py --descarga CARPETA
 
-Toma un par de horas (unos 6 ramos por segundo con 8 hilos): conviene hacerlo una vez por
+Toma un par de horas (unos 6 ramos por segundo con 6 hilos): conviene hacerlo una vez por
 semestre, al publicar una versión.
 """
 import argparse

@@ -2,13 +2,15 @@
 en el computador del usuario para reusarlos.
 
 Se guardan en `<caché>/recetas/` y corren en un proceso aparte, con los límites de
-`sandbox.py` (red solo a la UC, escritura solo en su carpeta). Así una pregunta nueva
+`sandbox.py` (red solo a la UC; escritura solo en la carpeta de recetas, la temporal y el caché del catálogo). Así una pregunta nueva
 del usuario puede convertirse en una receta sin tener que publicar otra versión.
 """
 import ast
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -78,14 +80,28 @@ def _clip(text: str) -> str:
     return f"[... {len(text) - MAX_OUTPUT} caracteres omitidos ...]\n" + text[-MAX_OUTPUT:]
 
 
+def _tail(f: Any) -> str:
+    """El final de lo que la receta escribió en `f` (un archivo temporal, no la memoria)."""
+    size = f.seek(0, os.SEEK_END)
+    keep = MAX_OUTPUT * 4  # bytes de sobra para MAX_OUTPUT caracteres en UTF-8
+    f.seek(max(0, size - keep))
+    text = f.read().decode("utf-8", "replace")
+    if size > keep:
+        return f"[... {size - keep} bytes omitidos ...]\n" + text[-MAX_OUTPUT:]
+    return _clip(text)
+
+
 def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[str] = (),
         seconds: int = 120) -> Dict[str, Any]:
     """Corre una receta guardada (`name`) o código suelto (`code`) con los límites del sandbox."""
     if code is not None:
         compile(code, f"{SCRATCH}.py", "exec")
-        script = directory() / f"{SCRATCH}.py"
-        script.parent.mkdir(parents=True, exist_ok=True)
-        script.write_text(code, encoding="utf-8", newline="\n")
+        # Un archivo por ejecución (dos a la vez no se pisan); al terminar queda como _ultima.py.
+        directory().mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".suelta-", suffix=".py", dir=directory())
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(code)
+        script = Path(name)
     else:
         script = _path(name or "")
         if not script.is_file():
@@ -94,16 +110,24 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
     workdir.mkdir(parents=True, exist_ok=True)
     seconds = max(1, min(int(seconds), MAX_SECONDS))
     command = [sys.executable, "-I", "-X", "utf8", "-c", _LAUNCH, _PACKAGE_PARENT, str(script), *map(str, args)]
+    env = {**os.environ, "BC_CACHE_DIR": str(default_dir())}
     try:
-        done = subprocess.run(command, cwd=workdir, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=seconds,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired as err:
-        out = err.stdout.decode("utf-8", "replace") if isinstance(err.stdout, bytes) else (err.stdout or "")
-        return {"codigo_salida": None, "salida": _clip(out),
-                "error": f"La receta superó el tiempo máximo de {seconds} s y se detuvo."}
-    return {"codigo_salida": done.returncode, "salida": _clip(done.stdout), "error": _clip(done.stderr),
-            "carpeta": str(workdir)}
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                done = subprocess.run(command, cwd=workdir, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                      timeout=seconds, env=env,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except subprocess.TimeoutExpired:
+                return {"codigo_salida": None, "salida": _tail(out),
+                        "error": f"La receta superó el tiempo máximo de {seconds} s y se detuvo."}
+            return {"codigo_salida": done.returncode, "salida": _tail(out), "error": _tail(err),
+                    "carpeta": str(workdir)}
+    finally:
+        if code is not None:
+            try:
+                os.replace(script, directory() / f"{SCRATCH}.py")
+            except OSError:
+                pass
 
 
 def cache_stamp() -> Optional[tuple]:
