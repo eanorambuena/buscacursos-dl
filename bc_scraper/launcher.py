@@ -5,6 +5,7 @@ actualizador (`updater.py`) dejó descargada y verificada, o la que vino instala
 Después revisa, en segundo plano y como mucho una vez al día, si hay otra versión.
 Desactiva todo esto con la variable de entorno BC_AUTOUPDATE=0 (y por HTTP no se usa).
 """
+import errno
 import importlib
 import os
 import sys
@@ -25,7 +26,9 @@ def _load_server(auto: bool):
     """Importa bc_scraper.mcp_server de la copia descargada más nueva que arranque o,
     si ninguna arranca, de la que vino instalada."""
     newer = updater.installed() if auto else None
-    while newer is not None:
+    tried = set()  # si no se pudo escribir la marca, installed() vuelve a dar la misma copia
+    while newer is not None and newer not in tried:
+        tried.add(newer)
         sys.path.insert(0, str(newer))
         _forget_package()
         try:
@@ -43,14 +46,20 @@ STARTUP_GRACE = 60  # una copia que se cae antes de esto no arranca: se marca co
 
 # Cómo llega un cliente que cerró la conexión a través de anyio (sin importarlo aquí).
 _CLOSED = {"BrokenResourceError", "ClosedResourceError", "EndOfStream"}
+# Una tubería o conexión cerrada: EINVAL es como llega en Windows una tubería cerrada, y
+# los winerror son ERROR_BROKEN_PIPE, ERROR_NO_DATA y ERROR_PIPE_NOT_CONNECTED.
+_GONE_ERRNO = {getattr(errno, name) for name in ("EPIPE", "EINVAL", "ECONNRESET", "ECONNABORTED", "ESHUTDOWN")
+               if hasattr(errno, name)}
+_GONE_WINERROR = {109, 232, 233}
 
 
 def _client_gone(err: BaseException) -> bool:
     """El cliente cerró la conexión (p. ej. se cerró Claude): no es culpa de la copia.
-    Cuenta cualquier OSError: en Windows una tubería cerrada llega como EINVAL, y una
-    copia rota se cae al importar o con errores de Python, no del sistema."""
-    if isinstance(err, (OSError, EOFError)) or type(err).__name__ in _CLOSED:
+    Un archivo que falta o un permiso negado al partir sí es de la copia."""
+    if isinstance(err, (ConnectionError, EOFError)) or type(err).__name__ in _CLOSED:
         return True
+    if isinstance(err, OSError):
+        return err.errno in _GONE_ERRNO or getattr(err, "winerror", None) in _GONE_WINERROR
     group = getattr(err, "exceptions", None)  # ExceptionGroup (anyio) en Python 3.11+
     return isinstance(group, tuple) and bool(group) and all(_client_gone(e) for e in group)
 

@@ -15,6 +15,15 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
 - en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
+- conexiones locales solo a sockets que la misma receta dejó escuchando (socketpair y
+  asyncio en Windows).
+
+El hook no depende de nada que la receta pueda reemplazar: usa sus propias copias de
+builtins, de os y de sus funciones (cambiar os.path.realpath, builtins.getattr o
+sandbox.host_allowed no lo afecta), resuelve DNS con la función en C y nunca llama
+métodos de los objetos que recibe (solo acepta str y bytes de verdad). Por eso open,
+io.open, las funciones de os y sqlite3.connect convierten un Path a str antes de llegar
+al hook; en lo demás hay que pasar las rutas como str.
 
 Es una barrera para que el código no haga nada distinto de usar buscacursos-dl, no un
 sandbox de sistema operativo: los audit hooks no fueron pensados para contener código
@@ -25,19 +34,19 @@ que se le quita el autorizador puede volver a usar ATTACH, y un módulo posix ar
 nuevo con _imp.create_builtin trae mkfifo y mknod). Por eso el cliente pide
 confirmación antes de ejecutar una receta.
 """
+import _socket
+import builtins
 import os
-import pathlib
-import re
 import runpy
-import socket
 import sqlite3
 import sys
 import tempfile
 import threading
+import weakref
 from pathlib import Path
-from types import TracebackType
-from typing import Any, Iterable, Set, Tuple
-from urllib.parse import unquote, urlsplit
+from types import CellType, FunctionType, ModuleType, TracebackType
+from typing import Any, Dict, Iterable, Tuple
+from urllib.parse import urlsplit
 
 ALLOWED_DOMAIN = "uc.cl"
 _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.fork",
@@ -53,49 +62,54 @@ _BLOCKED_PREFIXES = ("subprocess.", "os.system", "os.exec", "os.spawn", "os.posi
                      # un enlace hace que lo que escribe el servidor (fuera del sandbox) caiga en otro lado
                      "os.symlink", "os.link")
 # posix/nt ya están cargados (os los usa); volver a cargarlos traería mkfifo y mknod de vuelta.
-_BLOCKED_IMPORTS = {"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi", "_xxsubinterpreters",
-                    "_interpreters", "posix", "nt"}
-_FRAME_ATTRS = {"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"}
+_BLOCKED_IMPORTS = frozenset({"ctypes", "_ctypes", "cffi", "gc", "_posixsubprocess", "_testcapi",
+                              "_xxsubinterpreters", "_interpreters", "posix", "nt"})
+_FRAME_ATTRS = frozenset({"tb_frame", "gi_frame", "cr_frame", "ag_frame", "f_back"})
 _FRAME_EVENTS = ("sys._getframe", "sys._getframemodulename")
-_PATH_TYPES = (pathlib.PosixPath, pathlib.WindowsPath, pathlib.PurePosixPath, pathlib.PureWindowsPath)
-_HERE = os.path.normcase(os.path.abspath(__file__))
 _WRITE_EVENTS = {"os.remove": 1, "os.rename": 2, "os.replace": 2, "os.rmdir": 1, "os.mkdir": 1,
                  "os.chmod": 1, "os.chown": 1, "os.truncate": 1, "os.chflags": 1, "os.setxattr": 1,
                  "os.removexattr": 1,
                  "os.utime": 1, "shutil.rmtree": 1, "shutil.move": 2, "shutil.copytree": 2}
+# Eventos de funciones en Python que después llaman a os.* (revisadas una por una): una
+# ruta que no es str ni bytes se deja pasar aquí y se revisa en esas llamadas.
+_PYTHON_LEVEL = ("shutil.rmtree", "shutil.move", "shutil.copytree", "glob.glob")
 # Posición de los argumentos dir_fd en cada evento (-1 si no se dio). Una ruta relativa a
 # un descriptor de carpeta no se puede revisar contra la carpeta de trabajo: no se permite.
 _DIR_FD_ARGS = {"os.remove": (1,), "os.rmdir": (1,), "os.mkdir": (2,), "os.chmod": (2,),
                 "os.chown": (3,), "os.rename": (2, 3), "os.replace": (2, 3), "os.utime": (3,)}
 _READ_EVENTS = ("os.listdir", "os.scandir", "glob.glob")
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
-# Primera línea de una petición HTTP a través de un proxy: CONNECT host:puerto o GET http://host/...
-_PROXIED_REQUEST = re.compile(rb"^(?:CONNECT \[?([^\s\]/]+?)\]?:\d+ |[A-Z]+ https?://\[?([^\s\]/:?#]+))")
+_LOOPBACK = ("127.0.0.1", "::1")
+_FS_ENCODING = sys.getfilesystemencoding()
+_FS_ERRORS = sys.getfilesystemencodeerrors()
+_FOLD_CASE = sys.platform == "darwin"  # normcase no cambia nada en macOS, pero APFS no distingue mayúsculas
+_WINDOWS = os.name == "nt"
+_HEX = "0123456789abcdefABCDEF"
+_FD = object()  # una ruta que es un descriptor de archivo
 
+
+# Todo lo que sigue hasta install() corre dentro del hook, con una copia propia de builtins
+# y de os (ver _private_globals): la receta puede reemplazar funciones de módulos y de
+# clases (eso no tiene evento de auditoría), pero no las que usa el hook. Por lo mismo,
+# aquí solo se trabaja con tipos exactos (str, bytes, int, tuple): con una subclase, hasta
+# un == o un `in` corre código de la receta.
 
 def host_allowed(host: Any) -> bool:
-    if isinstance(host, bytes):
+    if type(host) is bytes:
         host = host.decode("ascii", "replace")
-    if not isinstance(host, str):
+    if type(host) is not str or not host.isascii():
         return False
     host = host.lower().rstrip(".")
     return host == ALLOWED_DOMAIN or host.endswith("." + ALLOWED_DOMAIN)
 
 
-def _proxy_hosts() -> Set[str]:
-    hosts = set()
-    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-        value = os.environ.get(name)
-        if value:
-            hosts.add((urlsplit(value if "://" in value else "http://" + value).hostname or "").lower())
-    hosts.discard("")
-    return hosts
+def _decode(path: Any) -> str:
+    return path.decode(_FS_ENCODING, _FS_ERRORS) if type(path) is bytes else path
 
 
 def _norm(path: Any) -> str:
-    full = os.path.normcase(os.path.realpath(os.fsdecode(path)))
-    # normcase no cambia nada en macOS, pero APFS no distingue mayúsculas por omisión.
-    return full.lower() if sys.platform == "darwin" else full
+    full = os.path.normcase(os.path.realpath(_decode(path)))
+    return full.lower() if _FOLD_CASE else full
 
 
 def _roots(paths: Iterable[Any]) -> Tuple[str, ...]:
@@ -106,31 +120,449 @@ def _under(path: str, roots: Tuple[str, ...]) -> bool:
     return any((path + os.sep).startswith(root) for root in roots)
 
 
-def _sqlite_path(database: Any) -> Any:
-    """La ruta de una base SQLite, también si viene como URI `file:...` (None si es en memoria)."""
-    if type(database) is bytes:
-        database = os.fsdecode(database)
+def _unquote(text: str) -> str:
+    """%HH → byte, como lo hace SQLite con las URI (sin urllib, que la receta puede cambiar)."""
+    pieces = text.split("%")
+    out = [pieces[0].encode("utf-8", "surrogateescape")]
+    for piece in pieces[1:]:
+        if len(piece) >= 2 and piece[0] in _HEX and piece[1] in _HEX:
+            out.append(bytes((int(piece[:2], 16),)) + piece[2:].encode("utf-8", "surrogateescape"))
+        else:
+            out.append(b"%" + piece.encode("utf-8", "surrogateescape"))
+    return b"".join(out).decode("utf-8", "surrogateescape")
+
+
+def _sqlite_paths(database: Any) -> Tuple[Any, ...]:
+    """Los archivos que puede abrir sqlite3.connect(database): el nombre tal cual y, si es una
+    URI `file:` (el evento no dice si se pidió uri=True), también su ruta. En 3.10 llega en bytes."""
+    database = _decode(database)
     if type(database) is not str:
-        return database  # Path y afines: los revisa check_write
+        return (database,)
+    paths = () if database in ("", ":memory:") else (database,)
     if database.startswith("file:"):
-        parts = urlsplit(database)
-        if "mode=memory" in parts.query:
+        path, _, query = database[5:].partition("#")[0].partition("?")
+        modes = [_unquote(p.partition("=")[2]) for p in query.split("&") if _unquote(p.partition("=")[0]) == "mode"]
+        if modes and all(m == "memory" for m in modes):
+            return paths
+        if path.startswith("//"):  # file://localhost/ruta o file:///ruta
+            path = "/" + path[2:].partition("/")[2]
+        path = _unquote(path)
+        if _WINDOWS and len(path) > 2 and path[0] == "/" and path[2] == ":":
+            path = path[1:]
+        paths += (path,) if path else ()
+    return paths
+
+
+def _url_host(url: str) -> Any:
+    netloc = url.partition("://")[2]
+    for end in "/?#":
+        netloc = netloc.partition(end)[0]
+    netloc = netloc.rpartition("@")[2]
+    return netloc[1:].partition("]")[0] if netloc.startswith("[") else netloc.partition(":")[0]
+
+
+def _proxied_host(data: bytes) -> Any:
+    """El host de una petición HTTP a un proxy: CONNECT host:puerto o GET http://host/..."""
+    method, _, rest = data.lstrip(b"\r\n").partition(b" ")
+    target = rest.lstrip(b" ").partition(b" ")[0]
+    if method.upper() == b"CONNECT":
+        host = target.rpartition(b":")[0]
+        return host[1:-1] if host.startswith(b"[") and host.endswith(b"]") else host
+    if b"://" in target:  # GET http://host/... (o cualquier otro esquema)
+        return _url_host(target.decode("ascii", "replace")).encode("ascii", "replace")
+    return None
+
+
+def _make_hook(config: Dict[str, Any]) -> Any:
+    writable_roots = _roots(config["write_roots"])
+    writable_files = {_norm(f) for f in config["write_files"]}
+    readable_roots = writable_roots + _roots(config["read_roots"])
+    private_roots = _roots(config["private"])
+    protected_roots = _roots(config["protected"])
+    proxies = frozenset(config["proxies"])
+    raw_getaddrinfo = config["getaddrinfo"]  # el de _socket (en C): no pasa por socket.py
+    getsockname = config["getsockname"]  # _socket.socket.getsockname: una subclase no lo cambia
+    weak = config["weakref"]
+    here = config["here"]
+    str_copy = str.__str__  # una subclase de str como str exacto, sin correr su código
+    # IP de los hosts permitidos: el hook resuelve el nombre él mismo, así que solo entran
+    # IP reales de *.uc.cl (o del proxy). Nada fuera del hook tiene una referencia a esto.
+    allowed_ips = set()
+    listening = []  # sockets de la receta escuchando en la propia máquina (weakref)
+    inside = config["local"]()  # en este hilo: el hook está corriendo / lo que pidió él mismo
+
+    class Denied(Exception):  # aquí dentro: la receta no la alcanza ni la puede cambiar
+        pass
+
+    def deny(what: str) -> None:
+        raise Denied(f"Bloqueado en recetas: {what}. Las recetas solo consultan la UC "
+                     "con buscacursos-dl y escriben en su carpeta.")
+
+    def show(value: Any) -> str:
+        return repr(value) if type(value) is str or type(value) is bytes else "<objeto>"
+
+    def name_allowed(host: Any) -> bool:
+        if type(host) is bytes:
+            host = host.decode("ascii", "replace")
+        return type(host) is str and host.isascii() and (host_allowed(host) or host.lower() in proxies)
+
+    def remember(host: str, port: Any) -> None:
+        if type(port) is not int and not (type(port) is str and port.isascii()):
+            port = None
+        # bytes: con un str, getaddrinfo pasa por el códec idna, que está en Python.
+        query = host.encode("ascii")
+        inside.resolving = query  # el evento que levanta esta llamada es del propio hook
+        try:
+            for info in raw_getaddrinfo(query, port):
+                if type(info[4][0]) is str:
+                    allowed_ips.add(info[4][0])
+        finally:
+            inside.resolving = None
+
+    def plain(path: Any, lenient: bool = False) -> Any:
+        """La ruta como str o bytes exactos (o _FD), sin correr código de la receta."""
+        kind = type(path)
+        if kind is str or kind is bytes or path is None:
+            return path
+        if kind is int or issubclass(kind, int):
+            return _FD
+        if issubclass(kind, str):
+            return str_copy(path)
+        if lenient:
             return None
-        database = unquote(parts.path)
-        if os.name == "nt" and re.match(r"^/[A-Za-z]:", database):
-            database = database[1:]
-    return None if database in ("", ":memory:") else database
+        deny("usar como ruta algo que no es str ni bytes aquí (pásala como str(ruta))")
+
+    def check_write(path: Any, creating: bool = False, fd_ok: bool = False, lenient: bool = False) -> None:
+        path = plain(path, lenient)
+        if path is None:
+            return
+        if path is _FD:  # un descriptor: open() lo acepta (ya se revisó al abrirlo)
+            if fd_ok:
+                return
+            deny("cambiar un archivo a través de su descriptor")
+        full = _norm(path)
+        # Una carpeta que contiene código protegido tampoco se mueve ni se borra: se podría
+        # sacar a la temporal, cambiarle el código y devolverla. Crearla vacía, sí.
+        holds_protected = not creating and any(root.startswith(full.rstrip(os.sep) + os.sep)
+                                               for root in protected_roots)
+        if holds_protected or _under(full, protected_roots) or \
+                not (_under(full, writable_roots) or full in writable_files):
+            deny(f"escribir en {_decode(path)!r}")
+
+    def check_read(path: Any, lenient: bool = False) -> None:
+        path = plain(path, lenient)
+        if path is None or path is _FD:
+            return
+        full = _norm(path)
+        if _under(full, private_roots) and not (_under(full, readable_roots) or full in writable_files):
+            deny(f"leer {_decode(path)!r}")
+
+    def sandbox_frame(tb: Any) -> bool:
+        if type(tb) is not TracebackType:
+            return False
+        inside.reading = tb  # el evento que levanta tb.tb_frame aquí es del propio hook
+        try:
+            name = tb.tb_frame.f_code.co_filename
+        finally:
+            inside.reading = None
+        return type(name) is str and name == here
+
+    def own_event(event: str, args: Tuple[Any, ...]) -> bool:
+        """Un evento que levanta el propio hook (al resolver un nombre o leer una traza).
+        Se reconoce por identidad: nada fuera del hook tiene esos objetos."""
+        if event == "socket.getaddrinfo":
+            return len(args) > 0 and args[0] is getattr(inside, "resolving", None) and args[0] is not None
+        if event == "object.__getattr__":
+            return len(args) > 1 and args[0] is getattr(inside, "reading", None) and args[0] is not None \
+                and type(args[1]) is str and args[1] == "tb_frame"
+        return False
+
+    def loopback(addr: Any) -> Any:
+        """El puerto de (127.0.0.1 o ::1, puerto) con tipos exactos, o None."""
+        if type(addr) is tuple and len(addr) >= 2 and type(addr[0]) is str and type(addr[1]) is int:
+            host = addr[0]
+            if host == _LOOPBACK[0] or host == _LOOPBACK[1]:
+                return addr[1]
+        return None
+
+    def listening_on(host: str, port: int) -> bool:
+        """Algún socket de la receta escucha en esa dirección de la propia máquina (así arma
+        socket.socketpair el par en Windows, y asyncio lo usa)."""
+        alive = []
+        found = False
+        for ref in listening:
+            sock = ref()
+            if sock is None:
+                continue
+            alive.append(ref)
+            try:
+                name = getsockname(sock)
+            except OSError:
+                continue
+            if type(name) is tuple and len(name) >= 2 and type(name[0]) is str and name[0] == host \
+                    and type(name[1]) is int and name[1] == port:
+                found = True
+        listening[:] = alive
+        return found
+
+    def hook(event: str, args: Tuple[Any, ...]) -> None:
+        busy = getattr(inside, "active", False)
+        if busy and own_event(event, args):
+            return
+        message = interrupted = None
+        inside.active = True
+        try:
+            if busy and (event in _FRAME_EVENTS or (event == "object.__getattr__" and len(args) > 1 and
+                                                    type(args[1]) is str and args[1] in _FRAME_ATTRS)):
+                # código de la receta corriendo mientras el hook revisa algo: sus frames tienen el estado
+                deny("inspeccionar el sandbox")
+            check(event, args)
+        except Denied as err:
+            message = err.args[0]
+        except KeyboardInterrupt:
+            interrupted = True
+        except BaseException:  # lo que no se pudo revisar no pasa
+            message = f"Bloqueado en recetas: no se pudo revisar {event}."
+        finally:
+            inside.active = busy
+        # Una excepción nueva, fuera del except: la traza no lleva los frames de lo que corrió
+        # aquí dentro (ni de las copias de os), que tienen el estado del hook.
+        if interrupted:
+            raise KeyboardInterrupt
+        if message is not None:
+            raise PermissionError(message)
+
+    def check(event: str, args: Tuple[Any, ...]) -> None:
+        if event.startswith(_BLOCKED_PREFIXES):
+            deny(event)
+        elif event == "import":
+            if type(args[0]) is not str or args[0].partition(".")[0] in _BLOCKED_IMPORTS:
+                deny(f"importar {show(args[0])}")
+        elif event == "object.__getattr__":
+            if len(args) > 1 and type(args[1]) is str and args[1] == "tb_frame" and sandbox_frame(args[0]):
+                deny("inspeccionar el sandbox")
+        elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
+            if not name_allowed(args[0]):
+                deny(f"conectarse a {show(args[0])}")
+            if event == "socket.getaddrinfo":
+                remember(_decode(args[0]), args[1] if len(args) > 1 else None)
+        elif event == "socket.bind":
+            port = loopback(args[1]) if len(args) > 1 else None
+            if port is None or port != 0:  # solo un puerto libre de la propia máquina
+                deny("socket.bind")
+            try:
+                listening.append(weak(args[0]))
+            except TypeError:
+                deny("socket.bind")
+        elif event == "socket.connect":
+            addr = args[1] if len(args) > 1 else None
+            port = loopback(addr)
+            if port is not None and listening_on(addr[0], port):
+                return
+            ip = addr[0] if type(addr) is tuple and len(addr) > 0 else addr
+            if type(ip) is not str or ip not in allowed_ips:
+                deny(f"conectarse a {show(ip)}")
+        elif event in ("socket.sendto", "socket.sendmsg"):
+            deny(event)
+        elif event == "http.client.send":  # peticiones que pasan por un proxy
+            data = args[1] if len(args) > 1 else b""
+            data = bytes(data[:300]) if type(data) is bytes or type(data) is bytearray else b""
+            host = _proxied_host(data)
+            if host is not None and not host_allowed(host):
+                deny(f"conectarse a {show(host)}")
+        elif event == "urllib.Request":
+            if type(args[0]) is not str or not host_allowed(_url_host(args[0])):
+                deny(f"conectarse a {show(args[0])}")
+        elif event == "open":
+            path, mode, flags = args
+            # os.open (mode None) acepta dir_fd, que este evento no trae: con una ruta relativa
+            # no se sabe a qué carpeta apunta. Las absolutas ignoran dir_fd.
+            if mode is None and (type(path) is str or type(path) is bytes) and not os.path.isabs(path):
+                deny(f"usar os.open con la ruta relativa {_decode(path)!r} (usa una absoluta)")
+            wants_write = (type(mode) is str and any(c in mode for c in "wax+")) or \
+                (type(flags) is int and flags & _WRITE_FLAGS)
+            if wants_write:
+                check_write(path, fd_ok=True)
+            else:
+                check_read(path)
+        elif event == "_winapi.CopyFile2":  # shutil.copy2 en Windows: no pasa por open()
+            check_read(args[0])
+            check_write(args[1])
+        elif event == "sqlite3.connect":
+            for path in _sqlite_paths(plain(args[0])):
+                check_write(path)
+        elif event in _WRITE_EVENTS:
+            if any(type(args[i]) is not int or args[i] != -1 for i in _DIR_FD_ARGS.get(event, ())
+                   if i < len(args) and args[i] is not None):
+                deny(f"{event} con dir_fd")
+            for path in args[:_WRITE_EVENTS[event]]:
+                check_write(path, creating=event == "os.mkdir", lenient=event in _PYTHON_LEVEL)
+        elif event in _READ_EVENTS:
+            check_read(args[0] if args else None, lenient=event in _PYTHON_LEVEL)
+
+    return hook
+
+
+class _Freezer:
+    """Copias de módulos de la biblioteca estándar con sus funciones atadas a las copias:
+    lo que la receta cambie en el módulo de verdad (os.path.realpath = ..., os.lstat = ...)
+    no llega a ellas. Las clases y las funciones en C se comparten (no se pueden cambiar o
+    el hook no las usa)."""
+
+    def __init__(self) -> None:
+        self.builtins = dict(vars(builtins))
+        self.spaces: Dict[int, ModuleType] = {}
+        self.functions: Dict[int, Any] = {}
+
+    def space(self, namespace: Dict[str, Any], name: str = "") -> ModuleType:
+        if id(namespace) not in self.spaces:
+            copy = self.spaces[id(namespace)] = ModuleType(namespace.get("__name__", name))
+            for key, value in list(namespace.items()):
+                vars(copy)[key] = self.value(value)
+            vars(copy)["__builtins__"] = self.builtins
+        return self.spaces[id(namespace)]
+
+    def value(self, value: Any) -> Any:
+        if type(value) is ModuleType:
+            return self.space(vars(value))
+        if type(value) is FunctionType:
+            return self.function(value)
+        if type(value) in (dict, list, set):
+            return type(value)(value)
+        return value
+
+    def function(self, fn: Any) -> Any:
+        if id(fn) not in self.functions:
+            self.functions[id(fn)] = fn  # mientras se copia (una función que se llama a sí misma)
+            cells = None
+            if fn.__closure__ is not None:
+                cells = tuple(self._cell(c) for c in fn.__closure__)
+            copy = FunctionType(fn.__code__, vars(self.space(fn.__globals__)), fn.__name__,
+                                fn.__defaults__, cells)
+            copy.__kwdefaults__ = dict(fn.__kwdefaults__) if fn.__kwdefaults__ else None
+            copy.__qualname__ = fn.__qualname__
+            self.functions[id(fn)] = copy
+        return self.functions[id(fn)]
+
+    def _cell(self, cell: Any) -> Any:
+        try:
+            return CellType(self.value(cell.cell_contents))
+        except ValueError:  # celda vacía
+            return CellType()
+
+
+def _private_globals() -> Dict[str, Any]:
+    """Las variables globales con que corre el hook: copias de las de este módulo (la receta
+    puede importarlo y cambiarlo), de builtins y de os. Los demás módulos no se usan en el
+    hook y quedan en None."""
+    frozen = _Freezer()
+    here = globals()
+    private: Dict[str, Any] = {}
+    for key, value in here.items():
+        if type(value) is ModuleType or (type(value) is FunctionType and value.__globals__ is not here):
+            private[key] = None  # p. ej. urlsplit: el hook no la usa
+        elif type(value) is not FunctionType:
+            private[key] = frozen.value(value)
+    private["os"] = frozen.space(vars(os))
+    private["__builtins__"] = frozen.builtins
+    for key, value in here.items():
+        if type(value) is FunctionType and value.__globals__ is here:
+            copy = FunctionType(value.__code__, private, value.__name__, value.__defaults__, value.__closure__)
+            copy.__kwdefaults__ = value.__kwdefaults__
+            private[key] = copy
+    return private
+
+
+# Lo que sigue queda en módulos que la receta ve: no puede cerrar sobre el estado del hook,
+# solo sobre las funciones originales. Si la receta lo cambia, solo cambia lo que ella
+# misma le pasa a esas funciones, que el hook revisa igual.
+
+def _deny(what: str) -> None:
+    raise PermissionError(f"Bloqueado en recetas: {what}.")
+
+
+def _as_text(path: Any) -> Any:
+    if isinstance(path, (str, bytes, int)) or path is None:
+        return path
+    return os.fspath(path) if isinstance(path, os.PathLike) else path
+
+
+def _text_paths(real: Any, count: int, names: Tuple[str, ...]) -> Any:
+    """`real` con sus rutas (Path y afines) como str: el hook no llama a __fspath__ (es
+    código de la receta y podría devolver otra ruta la segunda vez)."""
+    def call(*args: Any, **kwargs: Any) -> Any:
+        args = tuple(_as_text(a) if i < count else a for i, a in enumerate(args))
+        for name in names:
+            if name in kwargs:
+                kwargs[name] = _as_text(kwargs[name])
+        return real(*args, **kwargs)
+    call.__name__ = getattr(real, "__name__", "call")
+    call.__doc__ = getattr(real, "__doc__", None)
+    return call
 
 
 def _absolute_open(real_open: Any) -> Any:
     """os.open con una ruta relativa se bloquea (el evento no trae dir_fd); sin dir_fd, la
-    ruta se vuelve absoluta antes, así Path("x").touch() sigue funcionando. Fuera de
-    install: la receta ve esta función y no puede llegar al estado del hook desde ella."""
+    ruta se vuelve absoluta antes, así Path("x").touch() sigue funcionando."""
     def os_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
-        if dir_fd is None and type(path) in (str, bytes, *_PATH_TYPES):
-            path = os.path.abspath(os.fspath(path))  # tipos exactos: su __fspath__ es el de pathlib
+        path = _as_text(path)
+        if dir_fd is None and isinstance(path, (str, bytes)):
+            path = os.path.abspath(path)
         return real_open(path, flags, mode, dir_fd=dir_fd)
     return os_open
+
+
+def _sqlite_connect(real_connect: Any, connection: Any, deny_code: int, attach: int, ok: int,
+                    attached_limit: Any) -> Any:
+    """ATTACH (y VACUUM INTO, que lo usa) escribe y lee archivos sin evento de auditoría:
+    las conexiones que abre sqlite3.connect lo traen prohibido."""
+    def authorizer(action: int, *_: Any) -> int:
+        return deny_code if action == attach else ok
+
+    def connect(database: Any, *a: Any, **kw: Any) -> Any:
+        db = real_connect(_as_text(database), *a, **kw)
+        # Los métodos de la clase base: una factory= podría reemplazarlos.
+        connection.set_authorizer(db, authorizer)
+        if attached_limit is not None:
+            connection.setlimit(db, attached_limit, 0)
+        return db
+    return connect
+
+
+def _walk_tb(tb: Any) -> Any:
+    """traceback.walk_tb que se detiene en los frames del sandbox (no se pueden leer), para
+    que traceback.print_exc() y logging.exception() sigan funcionando en las recetas."""
+    while tb is not None:
+        try:
+            frame = tb.tb_frame
+        except PermissionError:
+            return
+        yield frame, tb.tb_lineno
+        tb = tb.tb_next
+
+
+def _walk_tb_positions(real: Any) -> Any:
+    def walk(tb: Any) -> Any:
+        while tb is not None:
+            try:
+                tb.tb_frame
+            except PermissionError:
+                return
+            for item in real(tb):  # una entrada a la vez, cortada en la siguiente
+                yield item
+                break
+            tb = tb.tb_next
+    return walk
+
+
+def _proxy_hosts() -> Tuple[str, ...]:
+    hosts = set()
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(name)
+        if value:
+            hosts.add((urlsplit(value if "://" in value else "http://" + value).hostname or "").lower())
+    hosts.discard("")
+    return tuple(hosts)
 
 
 def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private: Iterable[Any] = (),
@@ -142,204 +574,51 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     leer, salvo lo que esté dentro de read_roots, write_roots o write_files. protected:
     carpetas donde nunca se escribe, aunque queden dentro de write_roots.
     """
-    writable_roots = _roots(write_roots)
-    writable_files = {_norm(f) for f in write_files}
-    readable_roots = writable_roots + _roots(read_roots)
-    private_roots = _roots(private)
-    protected_roots = _roots(protected)
-    proxies = _proxy_hosts()
-    pair_code = getattr(socket.socketpair, "__code__", None)
-    # IP de los hosts permitidos: el hook resuelve el nombre él mismo, así que solo entran
-    # IP reales de *.uc.cl (o del proxy). Solo el hook guarda una referencia a este set.
-    allowed_ips: Set[str] = set()
-    inside = threading.local()  # el hook está corriendo en este hilo
-    real_getaddrinfo = socket.getaddrinfo
+    def texts(paths: Iterable[Any]) -> Tuple[str, ...]:
+        return tuple(os.fsdecode(p) for p in paths if p)
 
-    def name_allowed(host: Any) -> bool:
-        if type(host) is bytes:  # tipos exactos: una subclase podría correr código aquí dentro
-            host = host.decode("ascii", "replace")
-        return type(host) is str and (host_allowed(host) or host.lower() in proxies)
-
-    def remember(host: str, port: Any) -> None:
-        for info in real_getaddrinfo(host, port if type(port) in (int, str) else None):
-            allowed_ips.add(str(info[4][0]))
-
-    def deny(what: str) -> None:
-        raise PermissionError(f"Bloqueado en recetas: {what}. Las recetas solo consultan la UC "
-                              "con buscacursos-dl y escriben en su carpeta.")
-
-    def plain(path: Any) -> Any:
-        """La ruta como str/bytes sin correr código de la receta (Path y afines, sí)."""
-        if type(path) in (str, bytes, int) or path is None:
-            return path
-        if type(path) in _PATH_TYPES:  # exactos: una subclase podría cambiar __fspath__
-            return trusted(os.fspath, path)
-        deny(f"usar una ruta de tipo {type(path).__name__}")
-
-    def check_write(path: Any, creating: bool = False, fd_ok: bool = False) -> None:
-        path = plain(path)
-        if path is None:
-            return
-        if isinstance(path, int):  # un descriptor: open() lo acepta (ya se revisó al abrirlo)
-            if fd_ok:
-                return
-            deny("cambiar un archivo a través de su descriptor")
-        full = _norm(path)
-        # Una carpeta que contiene código protegido tampoco se mueve ni se borra: se podría
-        # sacar a la temporal, cambiarle el código y devolverla. Crearla vacía, sí.
-        holds_protected = not creating and any(root.startswith(full.rstrip(os.sep) + os.sep)
-                                               for root in protected_roots)
-        if holds_protected or _under(full, protected_roots) or \
-                not (_under(full, writable_roots) or full in writable_files):
-            deny(f"escribir en {os.fsdecode(path)!r}")
-
-    def check_read(path: Any) -> None:
-        path = plain(path)
-        if path is None or isinstance(path, int):
-            return
-        full = _norm(path)
-        if _under(full, private_roots) and not (_under(full, readable_roots) or full in writable_files):
-            deny(f"leer {os.fsdecode(path)!r}")
-
-    def trusted(fn: Any, *args: Any) -> Any:
-        """Corre código del propio hook: los eventos que levante no se revisan."""
-        inside.trusted = True
-        try:
-            return fn(*args)
-        finally:
-            inside.trusted = False
-
-    def hook(event: str, args: Tuple[Any, ...]) -> None:
-        if getattr(inside, "trusted", False):
-            return
-        busy = getattr(inside, "active", False)
-        if busy and (event in _FRAME_EVENTS or (event == "object.__getattr__" and args[1] in _FRAME_ATTRS)):
-            # código de la receta corriendo mientras el hook revisa algo: sus frames tienen el estado
-            deny("inspeccionar el sandbox")
-        inside.active = True
-        try:
-            check(event, args)
-        finally:
-            inside.active = busy
-
-    def sandbox_frame(tb: Any) -> bool:
-        if type(tb) is not TracebackType:
-            return False
-        return trusted(lambda: os.path.normcase(tb.tb_frame.f_code.co_filename) == _HERE)
-
-    def called_from(code: Any) -> bool:
-        """El primer frame fuera del sandbox es de `code` (los frames no se pueden falsificar)."""
-        frame = sys._getframe(1)
-        while frame is not None and os.path.normcase(frame.f_code.co_filename) == _HERE:
-            frame = frame.f_back
-        return frame is not None and frame.f_code is code
-
-    def loopback_pair(event: str, args: Tuple[Any, ...]) -> bool:
-        """El bind y el connect a la propia máquina con que socket.socketpair (lo usa
-        asyncio) arma el par en Windows, donde no hay socketpair nativo."""
-        addr = args[1] if len(args) > 1 else None
-        return event in ("socket.bind", "socket.connect") and pair_code is not None and \
-            type(addr) is tuple and len(addr) >= 2 and addr[0] in ("127.0.0.1", "::1") and \
-            type(addr[1]) is int and (event == "socket.connect" or addr[1] == 0) and \
-            trusted(called_from, pair_code)
-
-    def check(event: str, args: Tuple[Any, ...]) -> None:
-        if loopback_pair(event, args):
-            return
-        if event.startswith(_BLOCKED_PREFIXES):
-            deny(event)
-        elif event == "import":
-            if type(args[0]) is not str or args[0].partition(".")[0] in _BLOCKED_IMPORTS:
-                deny(f"importar {args[0]!r}")
-        elif event == "object.__getattr__":
-            if args[1] == "tb_frame" and sandbox_frame(args[0]):
-                deny("inspeccionar el sandbox")
-        elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"):
-            if not name_allowed(args[0]):
-                deny(f"conectarse a {args[0]!r}")
-            if event == "socket.getaddrinfo":
-                trusted(remember, args[0], args[1])
-        elif event == "socket.connect":
-            addr = args[1]
-            ip = addr[0] if type(addr) is tuple and addr else addr
-            if type(ip) is not str or ip not in allowed_ips:
-                deny(f"conectarse a {ip!r}")
-        elif event in ("socket.bind", "socket.sendto", "socket.sendmsg"):
-            deny(event)
-        elif event == "http.client.send":  # peticiones que pasan por un proxy
-            data = args[1] if type(args[1]) in (bytes, bytearray) else b""
-            match = _PROXIED_REQUEST.match(bytes(data[:300]))
-            if match and not host_allowed(match.group(1) or match.group(2)):
-                deny(f"conectarse a {(match.group(1) or match.group(2)).decode('ascii', 'replace')!r}")
-        elif event == "urllib.Request":
-            if type(args[0]) is not str or not host_allowed(urlsplit(args[0]).hostname):
-                deny(f"conectarse a {args[0]!r}")
-        elif event == "open":
-            path, mode, flags = args
-            # os.open (mode None) acepta dir_fd, que este evento no trae: con una ruta relativa
-            # no se sabe a qué carpeta apunta. Las absolutas ignoran dir_fd.
-            if mode is None and type(path) in (str, bytes) and not os.path.isabs(path):
-                deny(f"usar os.open con la ruta relativa {os.fsdecode(path)!r} (usa una absoluta)")
-            wants_write = (type(mode) is str and any(c in mode for c in "wax+")) or \
-                (type(flags) is int and flags & _WRITE_FLAGS)
-            if wants_write:
-                check_write(path, fd_ok=True)
-            else:
-                check_read(path)
-        elif event == "_winapi.CopyFile2":  # shutil.copy2 en Windows: no pasa por open()
-            check_read(args[0])
-            check_write(args[1])
-        elif event == "sqlite3.connect":
-            check_write(_sqlite_path(args[0]))
-        elif event in _WRITE_EVENTS:
-            if any(type(args[i]) is not int or args[i] != -1 for i in _DIR_FD_ARGS.get(event, ())
-                   if i < len(args) and args[i] is not None):
-                deny(f"{event} con dir_fd")
-            for path in args[:_WRITE_EVENTS[event]]:
-                check_write(path, creating=event == "os.mkdir")
-        elif event in _READ_EVENTS:
-            check_read(args[0] if args else None)
+    config = {"write_roots": texts(write_roots), "write_files": texts(write_files), "private": texts(private),
+              "read_roots": texts(read_roots), "protected": texts(protected), "proxies": _proxy_hosts(),
+              "getaddrinfo": _socket.getaddrinfo, "getsockname": _socket.socket.getsockname,
+              "weakref": weakref.ref, "local": threading.local, "here": _make_hook.__code__.co_filename}
+    hook = _private_globals()["_make_hook"](config)
 
     # subprocess se puede importar (muchas librerías lo hacen), pero su fork_exec no tiene
     # evento de auditoría: se le quita, y _posixsubprocess ya no se puede volver a importar.
     import subprocess
+    import traceback
 
-    def no_fork_exec(*_: Any, **__: Any) -> None:
-        deny("lanzar otros programas")
-
-    # ATTACH (y VACUUM INTO, que lo usa) escribe y lee archivos sin evento de auditoría:
-    # las conexiones que abre sqlite3.connect lo traen prohibido. El evento
-    # sqlite3.connect/handle llega antes de que la conexión esté lista para esto.
     import sqlite3.dbapi2
 
-    real_connect = sqlite3.connect
-    Connection = sqlite3.Connection
+    def no_fork_exec(*_: Any, **__: Any) -> None:
+        _deny("lanzar otros programas")
 
-    def connect(*a: Any, **kw: Any) -> sqlite3.Connection:
-        db = real_connect(*a, **kw)
-        # Los métodos de la clase base: una factory= podría reemplazarlos.
-        Connection.set_authorizer(db, lambda action, *_: sqlite3.SQLITE_DENY
-                                  if action == sqlite3.SQLITE_ATTACH else sqlite3.SQLITE_OK)
-        if hasattr(Connection, "setlimit"):
-            Connection.setlimit(db, sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-        return db
+    def no_node(*_: Any, **__: Any) -> None:  # mkfifo y mknod no tienen evento de auditoría
+        _deny("crear FIFOs o nodos")
 
-    sqlite3.connect = sqlite3.dbapi2.connect = connect
-
+    sqlite3.connect = sqlite3.dbapi2.connect = _sqlite_connect(
+        sqlite3.connect, sqlite3.Connection, sqlite3.SQLITE_DENY, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_OK,
+        sqlite3.SQLITE_LIMIT_ATTACHED if hasattr(sqlite3.Connection, "setlimit") else None)
     os.open = _absolute_open(os.open)
-
-
-    # mkfifo y mknod no tienen evento de auditoría: crean archivos en cualquier carpeta.
-    def no_node(*_: Any, **__: Any) -> None:
-        deny("crear FIFOs o nodos")
-
+    # Path y afines llegan como str a lo que el hook revisa (pathlib llama a estas funciones).
+    builtins.open = io_open = _text_paths(builtins.open, 1, ("file",))
+    sys.modules["io"].open = io_open
+    for name, count in (("mkdir", 1), ("rmdir", 1), ("remove", 1), ("unlink", 1), ("rename", 2),
+                        ("replace", 2), ("chmod", 1), ("utime", 1), ("truncate", 1), ("listdir", 1),
+                        ("scandir", 1)):
+        setattr(os, name, _text_paths(getattr(os, name), count, ("path", "src", "dst")))
+    accessor = getattr(sys.modules["pathlib"], "_NormalAccessor", None)  # Python 3.10
+    if accessor is not None:
+        for name in ("open", "listdir", "scandir", "chmod", "mkdir", "unlink", "rmdir", "rename", "replace"):
+            real = io_open if name == "open" else getattr(os, name)
+            setattr(accessor, name, staticmethod(real))
+    traceback.walk_tb = _walk_tb
+    if hasattr(traceback, "_walk_tb_with_full_positions"):
+        traceback._walk_tb_with_full_positions = _walk_tb_positions(traceback._walk_tb_with_full_positions)
     for module in (os, sys.modules.get("posix")):
         for name in ("mkfifo", "mknod"):
             if module is not None and hasattr(module, name):
                 setattr(module, name, no_node)
-
-    # Lo que se deja en módulos que la receta ve no puede cerrar sobre el estado del hook
-    # (inside, trusted, los sets): solo sobre deny y las funciones originales.
     if hasattr(subprocess, "_fork_exec"):
         subprocess._fork_exec = no_fork_exec
     sys.modules.pop("_posixsubprocess", None)

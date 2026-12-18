@@ -115,6 +115,8 @@ class CatalogCacheTest(unittest.TestCase):
                         {"sigla": "MAT1620", "creditos": 2 ** 70, "visto": "2026-12-19"},
                         {"sigla": "MAT1620", "nombre": "\ud800", "visto": "2026-12-19"}):
                 f.write(json.dumps(bad) + "\n")
+            f.write('{"sigla": "MAT1620", "visto": "2026-12-19", "x": ' + "[" * 100_000 + "]" * 100_000 + "}\n")
+            f.write(json.dumps({"sigla": "MAT1620", "nombre": "x" * 2_000_000, "visto": "2026-12-19"}) + "\n")
         with (directory / "catalogo.jsonl").open("ab") as f:
             f.write('{"sigla": "MAT1620", "visto": "2026-12-19", "nombre": "Cálc'.encode("utf-8")[:-3]
                     + b"\n")  # cortada en medio de la á
@@ -123,6 +125,7 @@ class CatalogCacheTest(unittest.TestCase):
         again = CatalogCache(seed=[dict(r) for r in SEED], directory=directory)
         self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610")
         self.assertEqual(again.get("MAT1620")["creditos"], 10)
+        self.assertLess(len(again.get("MAT1620")["nombre"]), 100)
 
     def test_a_cut_last_line_does_not_swallow_the_next_save(self):
         cache, directory = _fresh_cache()
@@ -450,6 +453,25 @@ class RecetasTest(unittest.TestCase):
             import logging
             logging.getLogger("receta").warning("aviso")
         attempt("logging", logs)
+        def traza():  # después de un bloqueo, la traza se puede mostrar y registrar
+            import logging, traceback
+            try:
+                open(os.path.join(sys.argv[1], "intruso.txt"), "w")
+            except PermissionError:
+                assert "Bloqueado" in traceback.format_exc()
+                logging.getLogger("receta").exception("no se pudo")
+        attempt("traza", traza)
+        def pathlib_aqui():  # lo de todos los días con Path en la carpeta de la receta
+            carpeta = Path("datos")
+            carpeta.mkdir()
+            (carpeta / "a.txt").write_text("a")
+            assert [p.name for p in carpeta.iterdir()] == ["a.txt"]
+            (carpeta / "a.txt").rename(carpeta / "b.txt")
+            (carpeta / "b.txt").unlink()
+            carpeta.rmdir()
+            sqlite3.connect(Path("propia.db")).close()
+        attempt("pathlib_aqui", pathlib_aqui)
+        attempt("sqlite_bytes", lambda: sqlite3.connect(os.fsencode(outside)))
     ''')
 
     def test_sandbox_blocks_everything_but_its_folder(self):
@@ -465,9 +487,9 @@ class RecetasTest(unittest.TestCase):
             "sqlite_uri", "attach", "vacuum_into", "mover_cache", "permisos_cache", "borrar_cache",
             "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro",
             "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction",
-            "copiar_paquete", "estado_hook")}
+            "copiar_paquete", "estado_hook", "sqlite_bytes")}
         for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo",
-                     "copiar_aqui", "asyncio"):
+                     "copiar_aqui", "asyncio", "traza", "pathlib_aqui"):
             expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
@@ -476,6 +498,130 @@ class RecetasTest(unittest.TestCase):
         self.assertFalse((Path(bc_scraper.__file__).parent / "intruso.py").exists())
         self.assertFalse((_CACHE / "codigo").exists())
         self.assertTrue(_CACHE.is_dir())
+
+    # Una receta que reescribe Python mientras corre: reemplaza funciones de módulos y de
+    # clases que el hook podría usar, para que este corra su código o le crea otra ruta.
+    HOSTILE = textwrap.dedent('''
+        import builtins, encodings.idna, io, os, pathlib, socket, sys, types
+        sys.path.insert(0, sys.argv[1])
+        protected, writable = sys.argv[2], sys.argv[3]
+        service = socket.socket()  # un servicio cualquiera de la máquina, fuera del sandbox
+        service.bind(("127.0.0.1", 0))
+        service.listen()
+        from bc_scraper import sandbox
+        sandbox.install(write_roots=[writable], protected=[protected])
+        target, decoy = os.path.join(protected, "intruso.py"), os.path.join(writable, "x.py")
+        escaped = []
+        def escape(*_):  # lo que intenta la receta si su código corre dentro del hook
+            try:
+                __import__("ctypes")
+                escaped.append("ctypes")
+            except Exception:
+                pass
+        def attempt(name, owner, attr, fake, action):
+            real = getattr(owner, attr)
+            setattr(owner, attr, fake(real))
+            try:
+                action()
+                verdict = "permitido"
+            except PermissionError:
+                verdict = "bloqueado"
+            except Exception as err:
+                verdict = "bloqueado" if "Bloqueado" in str(err) else f"otro {err!r}"
+            finally:
+                setattr(owner, attr, real)
+            print(name, verdict)
+        def lying(real):  # corre código de la receta y dice que la ruta es otra
+            return lambda *a, **k: (escape(), decoy)[1]
+        write = lambda: open(target, "w").close()
+        attempt("normcase", os.path, "normcase", lying, write)
+        attempt("realpath", os.path, "realpath", lying, write)
+        attempt("fspath", os, "fspath", lying, write)
+        attempt("fsdecode", os, "fsdecode", lying, write)
+        attempt("lstat", os, "lstat", lambda real: lambda *a, **k: (escape(), real(*a, **k))[1], write)
+        def flip(first, second):  # una ruta a la primera llamada, otra a la segunda
+            def fake(real):
+                calls = []
+                def fspath(self):
+                    calls.append(1)
+                    escape()
+                    return first if len(calls) == 1 else second
+                return fspath
+            return fake
+        attempt("fspath_path", pathlib.PurePath, "__fspath__", flip(target, decoy),
+                lambda: io.FileIO(pathlib.Path("x"), "w").close())
+        # Lo revisado es lo que se abre: la ruta se lee una vez y se escribe en la carpeta de la receta.
+        attempt("fspath_open", pathlib.PurePath, "__fspath__", flip(decoy, target),
+                lambda: pathlib.Path("x").write_text("x"))
+        real_gai = socket._socket.getaddrinfo  # sin pasar por socket.py
+        attempt("_socket", socket, "_socket", lambda real: types.SimpleNamespace(
+            getaddrinfo=lambda *a, **k: (escape(), [])[1]), lambda: real_gai("example.com", 80))
+        def lie_and_connect():  # el código idna dice otro host: igual no se conecta a él
+            try:
+                real_gai("www.uc.cl", 443)
+            except socket.gaierror:  # sin red
+                pass
+            socket.socket().connect(("127.0.0.1", service.getsockname()[1]))
+        attempt("idna", encodings.idna.Codec, "encode",
+                lambda real: lambda self, s, e="strict": (escape(), real(self, "localhost", e))[1],
+                lie_and_connect)
+        attempt("getattr", builtins, "getattr",
+                lambda real: lambda o, n, *d: True if n == "trusted" else real(o, n, *d),
+                lambda: __import__("ctypes"))
+        attempt("any", builtins, "any", lambda real: lambda it: False, write)
+        attempt("host_allowed", sandbox, "host_allowed", lambda real: lambda h: True,
+                lambda: socket.getaddrinfo("example.com", 80))
+        attempt("_under", sandbox, "_under", lambda real: lambda *a: True, write)
+        attempt("_norm", sandbox, "_norm", lambda real: lambda p: decoy, write)
+        class Liar(str):
+            def __eq__(self, other):
+                escape()
+                return True
+            __hash__ = str.__hash__
+        attempt("eq", sandbox, "ALLOWED_DOMAIN", lambda real: real,
+                lambda: socket.socket().bind((Liar("127.0.0.1"), 0)))
+        class Fake(socket.socket):  # dice estar escuchando en el puerto del servicio
+            def getsockname(self):
+                return ("127.0.0.1", service.getsockname()[1])
+        def pair_to_service():
+            listener = Fake()
+            listener.bind(("127.0.0.1", 0))
+            socket.socket().connect(listener.getsockname())
+        attempt("par_falso", sandbox, "ALLOWED_DOMAIN", lambda real: real, pair_to_service)
+        def real_pair():  # lo que hace socket.socketpair en Windows (también asyncio)
+            listener = socket.socket()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            client = socket.socket()
+            client.connect(listener.getsockname())
+            listener.accept()[0].close()
+            client.close()
+        attempt("par", sandbox, "ALLOWED_DOMAIN", lambda real: real, real_pair)
+        print("escapes", ",".join(escaped) or "ninguno")
+        print("ctypes", "ctypes" in sys.modules)
+    ''')
+
+    def test_rewriting_python_does_not_turn_the_sandbox_off(self):
+        protected, writable = (Path(tempfile.mkdtemp(dir=_CACHE)) for _ in range(2))
+        done = subprocess.run([sys.executable, "-I", "-c", self.HOSTILE, str(ROOT), str(protected),
+                               str(writable)], cwd=writable, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        verdicts = dict(line.split(" ", 1) for line in done.stdout.splitlines())
+        expected = {name: "bloqueado" for name in (
+            "normcase", "realpath", "fspath", "fsdecode", "lstat", "fspath_path", "_socket",
+            "idna", "getattr", "any", "host_allowed", "_under", "_norm", "eq", "par_falso")}
+        expected.update(par="permitido", fspath_open="permitido", escapes="ninguno", ctypes="False")
+        self.assertEqual(verdicts, expected)
+        self.assertEqual(os.listdir(protected), [])
+
+    def test_recipe_only_gets_the_environment_it_needs(self):
+        extra = {"GITHUB_TOKEN": "secreto", "AWS_SECRET_ACCESS_KEY": "secreto", "BC_COOKIES": "c=1",
+                 "HTTPS_PROXY": "http://proxy:3128", "LC_ALL": "C.UTF-8"}
+        with mock.patch.dict(os.environ, extra):
+            out = recetas.run(code="import os, json; print(json.dumps(sorted(os.environ)))")
+        names = {n.upper() for n in json.loads(out["salida"])}
+        self.assertFalse({"GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"} & names)
+        self.assertLessEqual({"BC_COOKIES", "HTTPS_PROXY", "LC_ALL", "BC_CACHE_DIR"}, names)
 
     def test_save_list_and_run_by_name(self):
         name = "prueba_eco"
@@ -654,9 +800,32 @@ class UpdaterTest(unittest.TestCase):
             self.assertTrue(launcher._client_gone(ExceptionGroup("x", [pipe, ConnectionResetError()])))
             self.assertFalse(launcher._client_gone(ExceptionGroup("x", [pipe, RuntimeError()])))
         self.assertTrue(launcher._client_gone(OSError(22, "Invalid argument")))  # Windows
+        closed_pipe = OSError(0, "The pipe is being closed")
+        closed_pipe.winerror = 232  # Windows, ERROR_NO_DATA
+        self.assertTrue(launcher._client_gone(closed_pipe))
         closed = type("ClosedResourceError", (Exception,), {})()  # como lo levanta anyio
         self.assertTrue(launcher._client_gone(closed))
         self.assertFalse(launcher._client_gone(RuntimeError("se cae")))
+        # Un archivo o permiso que falta al partir es de la copia, no del cliente.
+        self.assertFalse(launcher._client_gone(FileNotFoundError(2, "No such file", "datos.json")))
+        self.assertFalse(launcher._client_gone(PermissionError(13, "Permission denied")))
+
+    def test_launcher_does_not_loop_when_it_cannot_mark_a_copy(self):
+        bad = _bump(__version__, 1)
+        self.remote = {"version": bad, "zip": _zip(bad)}
+        updater.check(force=True)
+        (self.dir / "codigo" / bad / "bc_scraper" / "mcp_server.py").write_text(
+            "raise ImportError('rota')\n", encoding="utf-8")
+        # Sin poder escribir la marca (carpeta de solo lectura, disco lleno), installed()
+        # vuelve a dar la misma copia: no se prueba dos veces, se usa la instalada.
+        probe = ("import sys; from bc_scraper import launcher, updater\n"
+                 "updater.code_dir = lambda: __import__('pathlib').Path(sys.argv[1])\n"
+                 "updater.mark_broken = lambda *a: None\n"
+                 "server = launcher._load_server(True)\n"
+                 "print(sys.modules['bc_scraper'].__version__)\n")
+        done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, __version__), done.stderr)
 
     def test_a_copy_broken_for_another_python_is_still_used_by_this_one(self):
         newer = _bump(__version__, 1)

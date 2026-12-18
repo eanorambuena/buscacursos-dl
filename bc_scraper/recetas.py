@@ -93,6 +93,19 @@ def _tail(f: Any) -> str:
     return _clip(text)
 
 
+# Lo único del entorno del servidor que recibe una receta: lo que necesitan Python, el
+# sistema y las consultas a la UC (proxy, certificados, BC_COOKIES). Nada de tokens ajenos.
+_ENV_NAMES = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR",
+              "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "LANG", "LANGUAGE", "TZ",
+              "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+              "BC_COOKIES"}
+
+
+def _passed_on(name: str) -> bool:
+    name = name.upper()
+    return name in _ENV_NAMES or name.startswith("LC_") or name.endswith("_PROXY")
+
+
 def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[str] = (),
         seconds: int = 120) -> Dict[str, Any]:
     """Corre una receta guardada (`name`) o código suelto (`code`) con los límites del sandbox."""
@@ -112,7 +125,8 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
     workdir.mkdir(parents=True, exist_ok=True)
     seconds = max(1, min(int(seconds), MAX_SECONDS))
     command = [sys.executable, "-I", "-X", "utf8", "-c", _LAUNCH, _PACKAGE_PARENT, str(script), *map(str, args)]
-    env = {**os.environ, "BC_CACHE_DIR": str(default_dir())}
+    env = {k: v for k, v in os.environ.items() if _passed_on(k)}
+    env["BC_CACHE_DIR"] = str(default_dir())
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
