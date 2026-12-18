@@ -41,9 +41,15 @@ def _load_server(auto: bool):
 STARTUP_GRACE = 60  # una copia que se cae antes de esto no arranca: se marca como fallida
 
 
+# Cómo llega un cliente que cerró la conexión a través de anyio (sin importarlo aquí).
+_CLOSED = {"BrokenResourceError", "ClosedResourceError", "EndOfStream"}
+
+
 def _client_gone(err: BaseException) -> bool:
-    """El cliente cerró la conexión (p. ej. se cerró Claude): no es culpa de la copia."""
-    if isinstance(err, (BrokenPipeError, ConnectionResetError, EOFError)):
+    """El cliente cerró la conexión (p. ej. se cerró Claude): no es culpa de la copia.
+    Cuenta cualquier OSError: en Windows una tubería cerrada llega como EINVAL, y una
+    copia rota se cae al importar o con errores de Python, no del sistema."""
+    if isinstance(err, (OSError, EOFError)) or type(err).__name__ in _CLOSED:
         return True
     group = getattr(err, "exceptions", None)  # ExceptionGroup (anyio) en Python 3.11+
     return isinstance(group, tuple) and bool(group) and all(_client_gone(e) for e in group)

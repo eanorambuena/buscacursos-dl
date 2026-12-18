@@ -12,7 +12,7 @@ Los límites se aplican con un audit hook (PEP 578), que el script no puede quit
   baja el actualizador) se puede mover, borrar ni cambiar de permisos;
 - no se pueden crear enlaces, FIFOs ni nodos, usar dir_fd, ni cambiar archivos por su
   descriptor (por eso shutil.rmtree y os.fwalk no funcionan dentro de una receta);
-- en Windows, CopyFile2 (shutil.copy) se revisa como lectura y escritura, y no se pueden
+- en Windows, CopyFile2 (shutil.copy2, move y copytree) se revisa como lectura y escritura, y no se pueden
   abrir archivos con _winapi.CreateFile ni crear junctions.
 - tampoco se puede llegar al estado del hook (gc, frames del sandbox, trazas).
 
@@ -21,7 +21,8 @@ sandbox de sistema operativo: los audit hooks no fueron pensados para contener c
 hecho a propósito para escapar, y lo que no tiene evento de auditoría no se ve (p. ej., con
 un proxy del sistema, un socket escrito a mano puede pedirle al proxy otro host, y una
 conexión SQLite creada sin sqlite3.connect (p. ej. con sqlite3.Connection(...)) o a la
-que se le quita el autorizador puede volver a usar ATTACH). Por eso el cliente pide
+que se le quita el autorizador puede volver a usar ATTACH, y un módulo posix armado de
+nuevo con _imp.create_builtin trae mkfifo y mknod). Por eso el cliente pide
 confirmación antes de ejecutar una receta.
 """
 import os
@@ -121,6 +122,17 @@ def _sqlite_path(database: Any) -> Any:
     return None if database in ("", ":memory:") else database
 
 
+def _absolute_open(real_open: Any) -> Any:
+    """os.open con una ruta relativa se bloquea (el evento no trae dir_fd); sin dir_fd, la
+    ruta se vuelve absoluta antes, así Path("x").touch() sigue funcionando. Fuera de
+    install: la receta ve esta función y no puede llegar al estado del hook desde ella."""
+    def os_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
+        if dir_fd is None and type(path) in (str, bytes, *_PATH_TYPES):
+            path = os.path.abspath(os.fspath(path))  # tipos exactos: su __fspath__ es el de pathlib
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+    return os_open
+
+
 def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private: Iterable[Any] = (),
             read_roots: Iterable[Any] = (), protected: Iterable[Any] = ()) -> None:
     """Instala los límites en este proceso. No se pueden quitar después.
@@ -136,6 +148,7 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
     private_roots = _roots(private)
     protected_roots = _roots(protected)
     proxies = _proxy_hosts()
+    pair_code = getattr(socket.socketpair, "__code__", None)
     # IP de los hosts permitidos: el hook resuelve el nombre él mismo, así que solo entran
     # IP reales de *.uc.cl (o del proxy). Solo el hook guarda una referencia a este set.
     allowed_ips: Set[str] = set()
@@ -214,7 +227,25 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
             return False
         return trusted(lambda: os.path.normcase(tb.tb_frame.f_code.co_filename) == _HERE)
 
+    def called_from(code: Any) -> bool:
+        """El primer frame fuera del sandbox es de `code` (los frames no se pueden falsificar)."""
+        frame = sys._getframe(1)
+        while frame is not None and os.path.normcase(frame.f_code.co_filename) == _HERE:
+            frame = frame.f_back
+        return frame is not None and frame.f_code is code
+
+    def loopback_pair(event: str, args: Tuple[Any, ...]) -> bool:
+        """El bind y el connect a la propia máquina con que socket.socketpair (lo usa
+        asyncio) arma el par en Windows, donde no hay socketpair nativo."""
+        addr = args[1] if len(args) > 1 else None
+        return event in ("socket.bind", "socket.connect") and pair_code is not None and \
+            type(addr) is tuple and len(addr) >= 2 and addr[0] in ("127.0.0.1", "::1") and \
+            type(addr[1]) is int and (event == "socket.connect" or addr[1] == 0) and \
+            trusted(called_from, pair_code)
+
     def check(event: str, args: Tuple[Any, ...]) -> None:
+        if loopback_pair(event, args):
+            return
         if event.startswith(_BLOCKED_PREFIXES):
             deny(event)
         elif event == "import":
@@ -255,7 +286,7 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
                 check_write(path, fd_ok=True)
             else:
                 check_read(path)
-        elif event == "_winapi.CopyFile2":  # shutil.copy en Windows: no pasa por open()
+        elif event == "_winapi.CopyFile2":  # shutil.copy2 en Windows: no pasa por open()
             check_read(args[0])
             check_write(args[1])
         elif event == "sqlite3.connect":
@@ -295,16 +326,8 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
 
     sqlite3.connect = sqlite3.dbapi2.connect = connect
 
-    # os.open con una ruta relativa se bloquea (el evento no trae dir_fd); sin dir_fd, la
-    # ruta se vuelve absoluta antes, así Path("x").touch() sigue funcionando.
-    real_open = os.open
+    os.open = _absolute_open(os.open)
 
-    def os_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: Any = None) -> int:
-        if dir_fd is None and type(path) in (str, bytes, *_PATH_TYPES):
-            path = os.path.abspath(plain(path))
-        return real_open(path, flags, mode, dir_fd=dir_fd)
-
-    os.open = os_open
 
     # mkfifo y mknod no tienen evento de auditoría: crean archivos en cualquier carpeta.
     def no_node(*_: Any, **__: Any) -> None:
@@ -315,6 +338,8 @@ def install(write_roots: Iterable[Any], write_files: Iterable[Any] = (), private
             if module is not None and hasattr(module, name):
                 setattr(module, name, no_node)
 
+    # Lo que se deja en módulos que la receta ve no puede cerrar sobre el estado del hook
+    # (inside, trusted, los sets): solo sobre deny y las funciones originales.
     if hasattr(subprocess, "_fork_exec"):
         subprocess._fork_exec = no_fork_exec
     sys.modules.pop("_posixsubprocess", None)

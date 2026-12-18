@@ -56,14 +56,14 @@ def _today() -> str:
 
 
 def _text(v: Any) -> bool:
-    """Un texto que SQLite acepta (sin surrogates sueltos, que no se pasan a UTF-8)."""
+    """Un texto que SQLite acepta: sin surrogates sueltos (no se pasan a UTF-8) y bajo el
+    tope de largo (la fila entera también tiene que caber)."""
     if not isinstance(v, str):
         return False
     try:
-        v.encode("utf-8")
+        return len(v.encode("utf-8")) <= _MAX_TEXT // 10
     except UnicodeEncodeError:
         return False
-    return True
 
 
 def _valid(r: Any) -> bool:
@@ -174,7 +174,7 @@ class CatalogCache:
             for line in f:
                 try:
                     r = json.loads(line)
-                except ValueError:  # una línea cortada por un cierre a medias
+                except (ValueError, RecursionError):  # cortada por un cierre a medias, o rara
                     continue
                 if _valid(r):
                     lines.append(r)
@@ -224,8 +224,12 @@ class CatalogCache:
             self._db.commit()
             if changed and self._overlay:
                 try:
-                    with self._overlay.open("a", encoding="utf-8", newline="\n") as f:
-                        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in changed)
+                    with self._overlay.open("ab+") as f:
+                        # Si la última línea quedó cortada (sin salto), lo nuevo no se pega a ella.
+                        if f.seek(0, os.SEEK_END) and (f.seek(-1, os.SEEK_END), f.read(1))[1] != b"\n":
+                            f.write(b"\n")
+                        lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in changed)
+                        f.write(lines.encode("utf-8"))
                 except OSError as err:
                     log.warning("no se pudo guardar el caché del catálogo: %s", err)
         return modified

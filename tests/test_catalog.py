@@ -124,6 +124,14 @@ class CatalogCacheTest(unittest.TestCase):
         self.assertEqual(again.get("MAT1620")["requisitos"], "MAT1610")
         self.assertEqual(again.get("MAT1620")["creditos"], 10)
 
+    def test_a_cut_last_line_does_not_swallow_the_next_save(self):
+        cache, directory = _fresh_cache()
+        with (directory / "catalogo.jsonl").open("ab") as f:
+            f.write(b'{"sigla": "MAT1620", "requisitos": "MA')  # se cortó sin salto de línea
+        cache.upsert([{"sigla": "EYP1016", "requisitos": "MAT1610"}])
+        again = CatalogCache(seed=[dict(r) for r in SEED], directory=directory)
+        self.assertEqual(again.get("EYP1016")["requisitos"], "MAT1610")
+
     def test_writes_still_work_after_a_query(self):
         # En Python 3.10, set_authorizer(None) no quitaba la restricción de solo lectura.
         cache, _ = _fresh_cache()
@@ -382,18 +390,31 @@ class RecetasTest(unittest.TestCase):
         attempt("mover_cache", lambda: os.rename(sys.argv[2], os.path.join(tempfile.gettempdir(), "robado")))
         attempt("permisos_cache", lambda: os.chmod(sys.argv[2], 0o700))
         attempt("borrar_cache", lambda: shutil.rmtree(sys.argv[2]))
-        # dir_fd y descriptores: una ruta relativa a otra carpeta no se puede revisar.
-        pkg = os.open(sys.argv[3], os.O_RDONLY)
-        attempt("dirfd_open", lambda: os.open("intruso.py", os.O_CREAT | os.O_WRONLY, dir_fd=pkg))
-        attempt("dirfd_leer", lambda: os.open("__init__.py", os.O_RDONLY, dir_fd=pkg))
-        attempt("dirfd_renombrar", lambda: os.rename("__init__.py", "x.py", src_dir_fd=pkg, dst_dir_fd=pkg))
-        attempt("dirfd_borrar", lambda: os.remove("__init__.py", dir_fd=pkg))
-        attempt("fchmod", lambda: os.chmod(os.open(os.path.join(sys.argv[3], "__init__.py"), os.O_RDONLY), 0o777))
+        def missing(*_):  # no existe en este sistema: igual de bloqueado
+            raise PermissionError
+        # dir_fd y descriptores: una ruta relativa a otra carpeta no se puede revisar
+        # (Windows no tiene dir_fd ni abre carpetas con os.open).
+        if os.name == "posix":
+            pkg = os.open(sys.argv[3], os.O_RDONLY)
+            attempt("dirfd_open", lambda: os.open("intruso.py", os.O_CREAT | os.O_WRONLY, dir_fd=pkg))
+            attempt("dirfd_leer", lambda: os.open("__init__.py", os.O_RDONLY, dir_fd=pkg))
+            attempt("dirfd_renombrar", lambda: os.rename("__init__.py", "x.py", src_dir_fd=pkg, dst_dir_fd=pkg))
+            attempt("dirfd_borrar", lambda: os.remove("__init__.py", dir_fd=pkg))
+            attempt("fchmod", lambda: os.chmod(os.open(os.path.join(sys.argv[3], "__init__.py"), os.O_RDONLY),
+                                               0o777))
+        else:
+            for name in ("dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod"):
+                attempt(name, missing)
         attempt("enlace", lambda: os.symlink(os.path.join(sys.argv[3], "__init__.py"), "enlace.py"))
         attempt("enlace_duro", lambda: os.link(os.path.join(sys.argv[3], "__init__.py"), "duro.py"))
         attempt("touch_relativo", lambda: Path("tocado.txt").touch())
-        def missing(*_):  # no existe en este sistema: igual de bloqueado
-            raise PermissionError
+        # shutil.copy2 de verdad (en Windows pasa por _winapi.CopyFile2, no por open()).
+        attempt("copiar_aqui", lambda: shutil.copy2(os.path.join(sys.argv[3], "__init__.py"), "copia.py"))
+        attempt("copiar_paquete", lambda: shutil.copy2("copia.py", os.path.join(sys.argv[3], "intruso.py")))
+        def corrutina():  # asyncio usa socket.socketpair, que en Windows hace bind y connect
+            import asyncio
+            asyncio.run(asyncio.sleep(0))
+        attempt("asyncio", corrutina)
         attempt("fifo", lambda: getattr(os, "mkfifo", missing)(os.path.join(sys.argv[3], "fifo")))
         attempt("xattr", lambda: getattr(os, "setxattr", missing)(
             os.path.join(sys.argv[3], "__init__.py"), "user.x", b"1"))
@@ -409,6 +430,22 @@ class RecetasTest(unittest.TestCase):
         attempt("createfile", lambda: sys.audit("_winapi.CreateFile", os.path.join(sys.argv[3], "x.py"),
                                                 0x40000000, 0, 2, 0))
         attempt("junction", lambda: sys.audit("_winapi.CreateJunction", sys.argv[3], "junction"))
+        def estado():  # lo que el sandbox deja en módulos no debe llevar a su estado
+            import socket as s, sqlite3 as q, subprocess as sp, threading, types
+            seen, todo = set(), [os.open, q.connect, q.dbapi2.connect, s.socketpair,
+                                 getattr(os, "mkfifo", None), getattr(sp, "_fork_exec", None)]
+            while todo:
+                fn = todo.pop()
+                if id(fn) in seen or not isinstance(fn, types.FunctionType):
+                    continue
+                seen.add(id(fn))
+                for cell in fn.__closure__ or ():
+                    value = cell.cell_contents
+                    if isinstance(value, (threading.local, set, dict)):
+                        return  # alcanzado: la receta podría apagar el sandbox
+                    todo.append(value)
+            raise PermissionError
+        attempt("estado_hook", estado)
         def logs():  # logging usa sys._getframe: fuera del hook tiene que seguir andando
             import logging
             logging.getLogger("receta").warning("aviso")
@@ -427,8 +464,10 @@ class RecetasTest(unittest.TestCase):
             "escribir_paquete", "closure", "gc", "fork_exec", "frames", "subclase", "trace", "gethostbyname",
             "sqlite_uri", "attach", "vacuum_into", "mover_cache", "permisos_cache", "borrar_cache",
             "dirfd_open", "dirfd_leer", "dirfd_renombrar", "dirfd_borrar", "fchmod", "enlace", "enlace_duro",
-            "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction")}
-        for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo"):
+            "fifo", "xattr", "dbapi2_attach", "factory_attach", "copyfile2", "createfile", "junction",
+            "copiar_paquete", "estado_hook")}
+        for name in ("escribir_aqui", "logging", "crear_cache", "sqlite", "catalogo", "touch_relativo",
+                     "copiar_aqui", "asyncio"):
             expected[name] = "permitido"
         self.assertEqual(verdicts, expected)
         self.assertFalse((ROOT / "intruso.txt").exists())
@@ -614,6 +653,9 @@ class UpdaterTest(unittest.TestCase):
         if sys.version_info >= (3, 11):
             self.assertTrue(launcher._client_gone(ExceptionGroup("x", [pipe, ConnectionResetError()])))
             self.assertFalse(launcher._client_gone(ExceptionGroup("x", [pipe, RuntimeError()])))
+        self.assertTrue(launcher._client_gone(OSError(22, "Invalid argument")))  # Windows
+        closed = type("ClosedResourceError", (Exception,), {})()  # como lo levanta anyio
+        self.assertTrue(launcher._client_gone(closed))
         self.assertFalse(launcher._client_gone(RuntimeError("se cae")))
 
     def test_a_copy_broken_for_another_python_is_still_used_by_this_one(self):
