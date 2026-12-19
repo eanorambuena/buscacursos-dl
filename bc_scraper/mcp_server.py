@@ -18,6 +18,7 @@ import inspect
 import logging
 import os
 import re
+import sqlite3
 import sys
 import threading
 from typing import Any, Callable, Dict, List, Optional, TypeVar
@@ -246,9 +247,13 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         # Como Catálogo: la sigla puede estar en cualquier parte y el nombre sin tildes.
         where = "FROM ramos WHERE sigla LIKE ? AND sin_tildes(COALESCE(nombre, '')) LIKE ?"
         params = (f"%{sigla}%", f"%{sin_tildes(nombre.strip())}%")
-        cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
-                                "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
-        total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
+        try:
+            cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
+                                    "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
+            total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
+        except sqlite3.OperationalError as late:  # pasó de 5 s (p. ej. con el servidor muy ocupado)
+            raise ToolError(f"Catálogo UC no respondió y el caché no alcanzó a responder en 5 s ({late}); "
+                            f"intenta de nuevo. {err}") from late
         return {"total": total, "truncado": cached["truncado"],
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
                 "fuente": "caché local", "datos": _cache_info(),
@@ -375,9 +380,10 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
 _RECETA_TOOLS = ("listar_recetas", "guardar_receta", "ejecutar_receta")
 _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True}):
 - from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
-  {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin el tope de caracteres de
-  `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza OperationalError, y
-  desde Python 3.11 64 columnas y 10 millones de caracteres por valor, que cortan con un `aviso`),
+  {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin los topes de caracteres y
+  de memoria de `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza
+  OperationalError, y desde Python 3.11 64 columnas y 10 millones de caracteres por valor, que cortan
+  con un `aviso`; para muchos ramos, una consulta con IN o JOIN en vez de una por ramo),
   .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).

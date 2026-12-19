@@ -146,7 +146,7 @@ class CatalogCacheTest(unittest.TestCase):
         cache, _ = _fresh_cache()
         from bc_scraper import catalog_cache
         # Una que tarda minutos con filas baratas, y otra con filas caras (unos 15 ms cada una):
-        # SQLite revisa el plazo cada N instrucciones, así que con N grande la segunda no se corta.
+        # cuando el plazo se revisaba cada N instrucciones, con N grande la segunda no se cortaba.
         slow = ["WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1e9) "
                 "SELECT count(*) FROM c",
                 "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 400) "
@@ -181,6 +181,25 @@ class CatalogCacheTest(unittest.TestCase):
             stop.set()
             busy.join()
         self.assertEqual(result["filas"], [[300000]])
+
+    def test_the_deadline_of_a_finished_query_does_not_reach_the_next_one(self):
+        cache, _ = _fresh_cache()
+        from bc_scraper import catalog_cache
+        with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 0.2):
+            cache.query("SELECT 1", 1)
+        # Unos 0,6 s: si el plazo de la anterior siguiera corriendo, la cortaría a los 0,2 s.
+        result = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c "
+                             "WHERE n < 6000000) SELECT count(*) FROM c", 1)
+        self.assertEqual(result["filas"], [[6000000]])
+
+    def test_a_deadline_that_cannot_start_leaves_the_cache_writable(self):
+        cache, _ = _fresh_cache()
+        import threading
+        with mock.patch.object(threading.Timer, "start", side_effect=RuntimeError("can't start new thread")):
+            with self.assertRaises(RuntimeError):
+                cache.query("SELECT 1", 1)
+        cache.upsert([{"sigla": "MAT1620", "requisitos": "MAT1610 o MAT1107"}])
+        self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1610 o MAT1107")
 
     def test_a_cache_is_freed_without_gc_and_leaves_the_process_memory_alone(self):
         # Las recetas corren sin gc: un ciclo self -> conexión -> callbacks -> self dejaba cada
@@ -368,6 +387,19 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual(result["fuente"], "caché local")
         self.assertEqual([r["sigla"] for r in result["ramos"]], ["MAT1610", "MAT1620"])
         self.assertIn("aviso", result)
+
+    def test_search_fallback_that_runs_out_of_time_says_so(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        slow = mock.Mock()
+        slow.query.side_effect = sqlite3.OperationalError("interrupted")
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: slow):
+            with self.assertRaises(ToolError) as caught:
+                mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertIn("Catálogo UC no respondió", str(caught.exception))
+        self.assertIn("5 s", str(caught.exception))
 
     def test_search_fallback_counts_every_match(self):
         def down(cfg, sigla, nombre=""):

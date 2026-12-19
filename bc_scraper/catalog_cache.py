@@ -361,15 +361,17 @@ class CatalogCache:
         columns: List[str] = []
         size, truncated, warning = 0, False, None
         with self._lock:
-            self._guard.read_only = True
             # El plazo lo vigila otro hilo con interrupt(), que SQLite revisa entre instrucciones
             # sin pedir el GIL: revisarlo desde SQLite (set_progress_handler) lo pedía cada N
-            # instrucciones, y con otro hilo de Python ocupado una consulta corta se cortaba.
-            # Una sola llamada a una función (p. ej. instr sobre textos enormes) no se interrumpe.
+            # instrucciones, y con otro hilo de Python ocupado una consulta corta se cortaba. Siguen
+            # pidiéndolo las funciones en Python (sin_tildes) y el propio hilo del plazo para
+            # llamar a interrupt(). Una sola llamada a una función (p. ej. instr sobre textos
+            # enormes) no se interrumpe.
             watchdog = threading.Timer(_QUERY_SECONDS, self._db.interrupt)
             watchdog.daemon = True
-            watchdog.start()
+            self._guard.read_only = True
             try:
+                watchdog.start()
                 cur = self._db.execute(sql, tuple(params))
                 try:
                     columns = [d[0] for d in cur.description or ()]
@@ -401,7 +403,8 @@ class CatalogCache:
                 # Antes de soltar el candado: un interrupt() tardío no alcanza a otra consulta
                 # (sin consultas corriendo, SQLite lo ignora).
                 watchdog.cancel()
-                watchdog.join()
+                if watchdog.ident is not None:  # si no arrancó, no hay nada que esperar
+                    watchdog.join()
                 self._guard.read_only = False
         result: Dict[str, Any] = {"columnas": columns, "filas": out, "truncado": truncated}
         if warning:
