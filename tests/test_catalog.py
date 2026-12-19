@@ -159,10 +159,35 @@ class CatalogCacheTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 2)
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
+    def test_a_normal_query_finishes_while_another_thread_keeps_the_cpu_busy(self):
+        # Revisar el plazo desde SQLite pedía el GIL cada N instrucciones: con otro hilo de
+        # Python ocupado, una consulta de milisegundos se cortaba por tiempo.
+        cache, _ = _fresh_cache()
+        from bc_scraper import catalog_cache
+        import threading
+        stop = threading.Event()
+
+        def spin():
+            while not stop.is_set():
+                pass
+
+        busy = threading.Thread(target=spin)
+        busy.start()
+        try:
+            with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 2.0):
+                result = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c "
+                                     "WHERE n < 300000) SELECT count(*) FROM c", 1)
+        finally:
+            stop.set()
+            busy.join()
+        self.assertEqual(result["filas"], [[300000]])
+
     def test_a_cache_is_freed_without_gc_and_leaves_the_process_memory_alone(self):
         # Las recetas corren sin gc: un ciclo self -> conexión -> callbacks -> self dejaba cada
-        # caché viva (unos 10 MB). Y el tope de memoria de SQLite vale para todo el proceso, así
-        # que lo pone el servidor MCP, no cada caché (una receta crea las que quiera).
+        # caché viva (unos 10 MB). Desde Python 3.11 la conexión misma queda en un ciclo (su
+        # caché de sentencias es un lru_cache que la envuelve), así que la caché la cierra. Y el
+        # tope de memoria de SQLite vale para todo el proceso, así que lo pone el servidor MCP,
+        # no cada caché (una receta crea las que quiera).
         probe = textwrap.dedent("""
             import gc, sqlite3, sys, tempfile, weakref
             from pathlib import Path
@@ -175,12 +200,19 @@ class CatalogCacheTest(unittest.TestCase):
                 cache.query("SELECT 1", 1)
                 refs.append(weakref.ref(cache))
                 del cache
-            limit = sqlite3.connect(":memory:").execute("PRAGMA hard_heap_limit").fetchone()[0]
-            print(sum(r() is not None for r in refs), limit)
+            def is_open(db):
+                try:
+                    db.in_transaction
+                except sqlite3.ProgrammingError:
+                    return False
+                return True
+            open_dbs = sum(isinstance(o, sqlite3.Connection) and is_open(o) for o in gc.get_objects())
+            row = sqlite3.connect(":memory:").execute("PRAGMA hard_heap_limit").fetchone()
+            print(sum(r() is not None for r in refs), open_dbs, row[0] if row else 0)
         """)
         done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
                               cwd=Path(__file__).resolve().parent.parent)
-        self.assertEqual(done.stdout.split(), ["0", "0"], done.stderr)
+        self.assertEqual(done.stdout.split(), ["0", "0", "0"], done.stderr)
 
     def test_the_server_caps_sqlite_memory_before_loading_the_cache(self):
         calls = []
@@ -193,6 +225,8 @@ class CatalogCacheTest(unittest.TestCase):
     def test_a_query_that_needs_too_much_memory_stops_without_spilling_to_disk(self):
         # Ordenar filas enormes llenaba la memoria y, sin temp_store=MEMORY, escribía GB en
         # archivos temporales; con el tope de memoria de SQLite se detiene con un aviso.
+        if sqlite3.sqlite_version_info < (3, 31, 0):
+            self.skipTest("PRAGMA hard_heap_limit es de SQLite 3.31")
         from bc_scraper.catalog_cache import limit_sqlite_memory
         limit_sqlite_memory()  # lo que hace el servidor MCP al arrancar
         cache, _ = _fresh_cache()

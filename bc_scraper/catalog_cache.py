@@ -20,7 +20,6 @@ import re
 import sqlite3
 import sys
 import threading
-import time
 import unicodedata
 from importlib import resources
 from pathlib import Path
@@ -60,10 +59,6 @@ _MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
 # con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la memoria o
 # escribir GB en archivos temporales. Vale para todo el proceso, así que no lo pone cada caché.
 _MAX_HEAP_MB = 128
-# Cada cuántas instrucciones de SQLite se revisa el plazo: con 10 000, una consulta de muchas
-# filas caras pasaba varios segundos del plazo; con 100 no se nota en las consultas normales.
-# Una sola llamada a una función (p. ej. instr sobre textos enormes) no se interrumpe.
-_CHECK_EVERY = 100
 _VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
                   "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero ocupa unos "
@@ -80,21 +75,16 @@ def limit_sqlite_memory() -> None:
 
 
 class _Guard:
-    """Autorizador y plazo de las consultas. Va aparte de CatalogCache para que la conexión
-    no apunte de vuelta a la caché: sin ese ciclo, una caché se libera sin el gc (las recetas
-    corren sin él)."""
+    """Autorizador de las consultas. Va aparte de CatalogCache para que la conexión no apunte
+    de vuelta a la caché: sin ese ciclo, una caché se libera sin el gc (las recetas corren sin él)."""
 
     def __init__(self) -> None:
         self.read_only = False
-        self.deadline = 0.0
 
     def authorize(self, action: int, *_: Any) -> int:
         if action == sqlite3.SQLITE_ATTACH or (self.read_only and action not in _READ_ONLY):
             return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
-
-    def expired(self) -> bool:
-        return self.read_only and time.monotonic() > self.deadline
 
 
 def _today() -> str:
@@ -193,11 +183,10 @@ class CatalogCache:
         self._db = sqlite3.connect(":memory:", check_same_thread=False)
         self._db.executescript(SCHEMA)
         self._db.create_function("sin_tildes", 1, sin_tildes, deterministic=True)
-        # El autorizador y el límite de tiempo quedan puestos siempre y se activan solo en
-        # `query` (en Python 3.10, set_authorizer(None) no los quitaba). ATTACH nunca.
+        # El autorizador queda puesto siempre y se activa solo en `query` (en Python 3.10,
+        # set_authorizer(None) no lo quitaba). ATTACH nunca.
         self._guard = _Guard()
         self._db.set_authorizer(self._guard.authorize)
-        self._db.set_progress_handler(self._guard.expired, _CHECK_EVERY)
         self._db.execute("PRAGMA temp_store = MEMORY")
         if hasattr(self._db, "setlimit"):  # Python 3.11+
             self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_TEXT)
@@ -226,6 +215,13 @@ class CatalogCache:
         self._db.commit()
         if self._overlay and len(lines) > len(self._seen) + _COMPACT_EVERY:
             self._compact()
+
+    def __del__(self) -> None:
+        # Desde Python 3.11 la conexión queda en un ciclo (su caché de sentencias la envuelve)
+        # y sin el gc (las recetas corren sin él) no se cerraba: la base en memoria quedaba viva.
+        db = getattr(self, "_db", None)
+        if db is not None:
+            db.close()
 
     # --- overlay ---------------------------------------------------------------------
 
@@ -365,8 +361,14 @@ class CatalogCache:
         columns: List[str] = []
         size, truncated, warning = 0, False, None
         with self._lock:
-            self._guard.deadline = time.monotonic() + _QUERY_SECONDS
             self._guard.read_only = True
+            # El plazo lo vigila otro hilo con interrupt(), que SQLite revisa entre instrucciones
+            # sin pedir el GIL: revisarlo desde SQLite (set_progress_handler) lo pedía cada N
+            # instrucciones, y con otro hilo de Python ocupado una consulta corta se cortaba.
+            # Una sola llamada a una función (p. ej. instr sobre textos enormes) no se interrumpe.
+            watchdog = threading.Timer(_QUERY_SECONDS, self._db.interrupt)
+            watchdog.daemon = True
+            watchdog.start()
             try:
                 cur = self._db.execute(sql, tuple(params))
                 try:
@@ -396,6 +398,10 @@ class CatalogCache:
             except MemoryError:  # en el servidor MCP, SQLite llegó a _MAX_HEAP_MB
                 truncated, warning = True, _TOO_MUCH_MEMORY
             finally:
+                # Antes de soltar el candado: un interrupt() tardío no alcanza a otra consulta
+                # (sin consultas corriendo, SQLite lo ignora).
+                watchdog.cancel()
+                watchdog.join()
                 self._guard.read_only = False
         result: Dict[str, Any] = {"columnas": columns, "filas": out, "truncado": truncated}
         if warning:
