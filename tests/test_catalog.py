@@ -437,18 +437,64 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         def down(cfg, sigla, nombre=""):
             raise ConnectionError("caído")
 
-        with mock.patch.object(mcp_server, "catalogo_search", down), self.assertRaises(ToolError) as caught:
-            mcp_server.buscar_en_catalogo(nombre="a" * 60000)  # LIKE con patrón de más de 50 000 bytes
-        self.assertIn("Catálogo UC no respondió", str(caught.exception))
-        self.assertIn("too complex", str(caught.exception))
+        broken = mock.Mock()
+        for error, said in ((RuntimeError("can't start new thread"), "RuntimeError: can't start new thread."),
+                            (MemoryError(), "MemoryError."),
+                            (sqlite3.OperationalError("database disk image is malformed"), "malformed")):
+            broken.query.side_effect = error
+            with mock.patch.object(mcp_server, "catalogo_search", down), \
+                    mock.patch.object(mcp_server, "_cache", lambda: broken), \
+                    self.assertRaises(ToolError) as caught:
+                mcp_server.buscar_en_catalogo(nombre="programación")
+            self.assertIn("Catálogo UC no respondió", str(caught.exception))
+            self.assertIn(said, str(caught.exception))
+            self.assertNotIn(": .", str(caught.exception))
 
-    def test_search_fallback_takes_percent_and_underscore_literally(self):
+    def test_search_fallback_logs_what_it_turns_into_a_tool_error(self):
+        # El SDK solo guarda el traceback de lo que no es ToolError: sin esto, un error de código se perdería.
         def down(cfg, sigla, nombre=""):
             raise ConnectionError("caído")
 
-        for nombre in ("%", "_"):  # tal cual, no como comodines de LIKE
+        broken = mock.Mock()
+        broken.query.side_effect = KeyError("filas")
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: broken), \
+                self.assertLogs("scraper", "ERROR") as logs, self.assertRaises(ToolError):
+            mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertTrue(any("KeyError" in line for line in logs.output))
+
+    def test_search_fallback_keeps_the_warning_of_a_count_that_was_cut(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        cut = {"columnas": ["sigla"], "filas": [], "truncado": True, "aviso": "se quedó sin memoria"}
+        cache = mock.Mock()
+        cache.query.side_effect = [cut, dict(cut, columnas=["COUNT(*)"])]
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: cache), \
+                mock.patch.object(mcp_server, "_cache_info", dict):
+            result = mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertIsNone(result["total"])
+        self.assertIn("se quedó sin memoria", result["aviso"])
+
+    def test_search_rejects_a_name_too_long_for_any_ramo(self):
+        # Pasado cierto largo el LIKE del caché falla ("pattern too complex") y reintentar no sirve.
+        live = mock.Mock()
+        with mock.patch.object(mcp_server, "catalogo_search", live), self.assertRaises(ToolError) as caught:
+            mcp_server.buscar_en_catalogo(nombre="a" * 60000)
+        self.assertIn("nombre", str(caught.exception))
+        live.assert_not_called()
+
+    def test_search_fallback_takes_percent_underscore_and_backslash_literally(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        self.cache.upsert([{"sigla": f"ZZZ100{i}", "nombre": n} for i, n in enumerate(
+            ("Taller 100% práctico", "Taller 1000 práctico", "Ramo a_b", "Ramo axb", "Ramo a\\b", "Ramo ab"))])
+        for nombre, sigla in (("100%", "ZZZ1000"), ("a_b", "ZZZ1002"), ("a\\b", "ZZZ1004")):
             with mock.patch.object(mcp_server, "catalogo_search", down):
-                self.assertEqual(mcp_server.buscar_en_catalogo(nombre=nombre)["total"], 0)
+                found = mcp_server.buscar_en_catalogo(sigla="ZZZ", nombre=nombre)["ramos"]
+            self.assertEqual([r["sigla"] for r in found], [sigla], nombre)  # tal cual, no comodines de LIKE
 
     def test_sql_tool_tells_a_slow_query_from_a_rejected_one(self):
         slow = mock.Mock()
