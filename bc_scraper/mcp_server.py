@@ -248,7 +248,7 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         # Como Catálogo: la sigla puede estar en cualquier parte y el nombre sin tildes.
         # % y _ se buscan tal cual, no como comodines de LIKE (ningún nombre los tiene).
         where = ("FROM ramos WHERE sigla LIKE ? AND sin_tildes(COALESCE(nombre, '')) LIKE ? ESCAPE '\\'")
-        literal = re.sub(r"([\\%_])", r"\\\1", sin_tildes(nombre.strip()))
+        literal = re.sub(r"([\\%_])", r"\\\1", sin_tildes(nombre.strip()) or "")
         params = (f"%{sigla}%", f"%{literal}%")
         aviso = f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"
         try:
@@ -261,14 +261,14 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         total: Optional[int] = len(cached["filas"])  # sin truncar, ya están todas
         if cached["truncado"]:
             try:
-                counted = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"]
+                counted = _cache().query(f"SELECT COUNT(*) {where}", 1, params)
             except Exception as late:
                 if too_slow(late) is None:
                     raise ToolError(f"Catálogo UC no respondió y el caché tampoco: {_cache_failure(late)} {err}") from late
-                counted = []
-            total = counted[0][0] if counted else None  # sin filas: el conteo se cortó con un aviso
-            if total is None:  # las filas ya están: se devuelven sin el total
-                aviso = f"{aviso} No se alcanzó a contar el total."
+                counted = {"filas": []}
+            total = counted["filas"][0][0] if counted["filas"] else None  # sin filas: se cortó
+            if total is None:  # las filas ya están: se devuelven sin el total, con el porqué
+                aviso = f"{aviso} No se alcanzó a contar el total. {counted.get('aviso', '')}".rstrip()
         return {"total": total, "truncado": cached["truncado"],
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
                 "fuente": "caché local", "datos": _cache_info(), "aviso": aviso}
@@ -408,10 +408,11 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin los topes de caracteres y
   de memoria de `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza
   OperationalError, y desde Python 3.11 64 columnas por fila, que también lo lanza, y 10 MB por valor
-  (en bytes: una letra con tilde ocupa 2) o por fila que haya que ordenar o agrupar (ORDER BY, DISTINCT,
-  GROUP BY), que cortan la consulta con un `aviso` o hacen que la función que armaría el valor devuelva
-  NULL, como printf; leer cada fila pide el GIL, así que con otro hilo de la
-  receta ocupado una consulta de muchas filas puede pasar del plazo). Crea la caché una vez
+  (en bytes: una letra con tilde ocupa 2) y por registro intermedio que SQLite arme según el plan de la
+  consulta (p. ej. al ordenar o quitar duplicados; una fila devuelta tal cual no pasa por ese control),
+  que cortan la consulta con un `aviso` o hacen que la función que armaría el valor devuelva NULL, como
+  printf; leer cada fila pide el GIL, así que con otro hilo de la receta ocupado una consulta de muchas
+  filas puede pasar del plazo). Crea la caché una vez
   (cache = CatalogCache(), unos 0,4 s) y úsala para todo; para muchos ramos, una consulta con IN o
   JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo), .upsert([registros]), .stats();
   mismas tablas.

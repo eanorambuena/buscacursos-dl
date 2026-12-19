@@ -282,6 +282,18 @@ class CatalogCacheTest(unittest.TestCase):
         # Después de una consulta cortada, la caché sigue respondiendo normal.
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "setlimit"), "el tope de 10 MB se pone desde Python 3.11")
+    def test_the_limit_applies_to_intermediate_records_not_to_returned_rows(self):
+        cache, _ = _fresh_cache()
+        two = "FROM (SELECT 1 UNION ALL SELECT 2)"
+        # Una fila de 12 MB que se devuelve tal cual no pasa por el control de SQLite (OP_ResultRow)...
+        plain = cache.query(f"SELECT zeroblob(6000000), zeroblob(6000000) {two}", 5)
+        self.assertEqual((len(plain["filas"]), plain["truncado"]), (2, False))
+        # ...y la misma fila guardada como registro intermedio para quitar duplicados sí (OP_MakeRecord).
+        distinct = cache.query(f"SELECT DISTINCT zeroblob(6000000), zeroblob(6000000) {two}", 5)
+        self.assertEqual((distinct["filas"], distinct["truncado"]), ([], True))
+        self.assertIn("registro intermedio", distinct["aviso"])
+
     def test_a_newer_seed_beats_older_user_data(self):
         # El usuario leyó MAT1620 en octubre; la versión siguiente trae una foto de diciembre.
         _, directory = _fresh_cache()
@@ -469,13 +481,14 @@ class StaleWhileRevalidateTest(unittest.TestCase):
 
         cut = {"columnas": ["sigla"], "filas": [], "truncado": True, "aviso": "se quedó sin memoria"}
         cache = mock.Mock()
-        cache.query.side_effect = [cut, dict(cut, columnas=["COUNT(*)"])]
+        cache.query.side_effect = [cut, dict(cut, columnas=["COUNT(*)"], aviso="el conteo pasó del tope")]
         with mock.patch.object(mcp_server, "catalogo_search", down), \
                 mock.patch.object(mcp_server, "_cache", lambda: cache), \
                 mock.patch.object(mcp_server, "_cache_info", dict):
             result = mcp_server.buscar_en_catalogo(nombre="programación")
         self.assertIsNone(result["total"])
-        self.assertIn("se quedó sin memoria", result["aviso"])
+        self.assertIn("se quedó sin memoria", result["aviso"])  # el de las filas
+        self.assertIn("el conteo pasó del tope", result["aviso"])  # y el del conteo
 
     def test_search_rejects_a_name_too_long_for_any_ramo(self):
         # Pasado cierto largo el LIKE del caché falla ("pattern too complex") y reintentar no sirve.
@@ -979,11 +992,17 @@ class RecetasTest(unittest.TestCase):
                 while time.monotonic() < fin and not dentro:
                     vivos = []
                     for _ in range(200):
-                        s = S()
-                        s.bind(("127.0.0.1", 0))
+                        try:
+                            s = S()
+                        except OSError:  # macOS se queda a veces sin búferes (ENOBUFS): basta con los que hay
+                            break
+                        try:
+                            s.bind(("127.0.0.1", 0))
+                        except OSError:
+                            pass
                         s.close()  # sin descriptor: solo importa quién suelta el objeto
                         vivos.append(s)
-                    del s
+                    s = None
                     vivos.clear()  # suelta 200 a la vez mientras el otro hilo los recorre
             finally:
                 alto.append(1)

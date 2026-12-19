@@ -53,16 +53,18 @@ _QUERY_SECONDS = 5.0
 # del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos llenos de
 # siglas (unos 2,5 caracteres por token).
 ANSWER_CHARS = 60_000
-# Tope en bytes de un texto o blob, y de una fila que SQLite guarda para ordenarla o agruparla
-# (SQLITE_LIMIT_LENGTH; las filas que devuelve tal cual no pasan por ese control).
+# Tope en bytes (SQLITE_LIMIT_LENGTH) de un texto o blob y de cada registro intermedio que SQLite
+# arma según el plan de la consulta (OP_MakeRecord: p. ej. al ordenar o quitar duplicados); las
+# filas que devuelve tal cual (OP_ResultRow) no pasan por ese control.
 _MAX_TEXT = 10_000_000
 _MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
 # Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 10 MB). Junto
 # con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la memoria o
 # escribir GB en archivos temporales. Vale para todo el proceso, así que no lo pone cada caché.
 _MAX_HEAP_MB = 128
-_VALUE_TOO_BIG = (f"Un valor, o una fila por ordenar o agrupar, pasaba del tope de SQLite ({_MAX_TEXT // 1_000_000} MB "
-                  "desde Python 3.11) y se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
+_VALUE_TOO_BIG = ("Un valor de la consulta, o un registro intermedio que SQLite armó para resolverla (p. ej. al "
+                  f"ordenar o quitar duplicados), pasaba del tope de SQLite ({_MAX_TEXT // 1_000_000} MB desde "
+                  "Python 3.11) y se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero ocupa unos "
                     "10 MB, revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
