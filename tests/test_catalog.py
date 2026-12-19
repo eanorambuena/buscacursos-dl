@@ -201,6 +201,13 @@ class CatalogCacheTest(unittest.TestCase):
         cache.upsert([{"sigla": "MAT1620", "requisitos": "MAT1610 o MAT1107"}])
         self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1610 o MAT1107")
 
+    def test_a_thread_that_cannot_start_is_not_reported_as_a_query_out_of_memory(self):
+        cache, _ = _fresh_cache()
+        import threading
+        with mock.patch.object(threading.Timer, "start", side_effect=MemoryError):
+            with self.assertRaises(MemoryError):  # la consulta ni corrió: no es "revisa la consulta"
+                cache.query("SELECT 1", 1)
+
     def test_a_cache_is_freed_without_gc_and_leaves_the_process_memory_alone(self):
         # Las recetas corren sin gc: un ciclo self -> conexión -> callbacks -> self dejaba cada
         # caché viva (unos 10 MB). Desde Python 3.11 la conexión misma queda en un ciclo (su
@@ -400,6 +407,32 @@ class StaleWhileRevalidateTest(unittest.TestCase):
                 mcp_server.buscar_en_catalogo(nombre="programación")
         self.assertIn("Catálogo UC no respondió", str(caught.exception))
         self.assertIn("5 s", str(caught.exception))
+
+    def test_search_fallback_keeps_the_rows_when_only_the_count_runs_out_of_time(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        slow = mock.Mock()
+        slow.query.side_effect = [{"columnas": ["sigla", "nombre"], "filas": [["IIC2233", "Programación"]],
+                                   "truncado": False}, sqlite3.OperationalError("interrupted")]
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: slow), \
+                mock.patch.object(mcp_server, "_cache_info", dict):
+            result = mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertEqual(result["ramos"], [{"sigla": "IIC2233", "nombre": "Programación"}])
+        self.assertIsNone(result["total"])
+        self.assertIn("total", result["aviso"])
+
+    def test_sql_tool_tells_a_slow_query_from_a_rejected_one(self):
+        slow = mock.Mock()
+        for error, said, unsaid in ((sqlite3.OperationalError("interrupted"), "pasó de 5 s", "rechazada"),
+                                    (RuntimeError("can't start new thread"), "intenta de nuevo", "Solo se aceptan"),
+                                    (sqlite3.OperationalError("no such table: x"), "rechazada", "pasó de")):
+            slow.query.side_effect = error
+            with mock.patch.object(mcp_server, "_cache", lambda: slow), self.assertRaises(ToolError) as caught:
+                mcp_server.consultar_catalogo("SELECT 1")
+            self.assertIn(said, str(caught.exception))
+            self.assertNotIn(unsaid, str(caught.exception))
 
     def test_search_fallback_counts_every_match(self):
         def down(cfg, sigla, nombre=""):

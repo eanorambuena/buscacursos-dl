@@ -74,6 +74,14 @@ def limit_sqlite_memory() -> None:
     db.close()
 
 
+def too_slow(err: BaseException) -> Optional[str]:
+    """Qué decir de una consulta que el plazo cortó (interrupt()), o None si el error es otro."""
+    if isinstance(err, sqlite3.OperationalError) and str(err) == "interrupted":
+        return (f"La consulta pasó de {_QUERY_SECONDS:g} s y se detuvo: acótala (WHERE, menos filas o "
+                "menos llamadas a sin_tildes); si era corta, el servidor estaba ocupado: intenta de nuevo.")
+    return None
+
+
 class _Guard:
     """Autorizador de las consultas. Va aparte de CatalogCache para que la conexión no apunte
     de vuelta a la caché: sin ese ciclo, una caché se libera sin el gc (las recetas corren sin él)."""
@@ -371,34 +379,35 @@ class CatalogCache:
             watchdog.daemon = True
             self._guard.read_only = True
             try:
-                watchdog.start()
-                cur = self._db.execute(sql, tuple(params))
+                watchdog.start()  # si falla (sin hilos o sin memoria), su error tal cual
                 try:
-                    columns = [d[0] for d in cur.description or ()]
-                    # De a una fila: lo que pasa del tope no se calcula ni queda en memoria
-                    # (la fila que lo pasa sí se lee entera: _MAX_TEXT es por valor).
-                    for row in iter(cur.fetchone, None):
-                        if len(out) == max_rows:
-                            truncated = True
-                            break
-                        # Cota barata primero: el JSON nunca es más corto que el valor (un BLOB
-                        # va en hex, el doble), así que lo enorme no se convierte.
-                        if size + sum(_raw_size(v) for v in row) > limit:
-                            truncated, warning = True, too_big
-                            break
-                        values = [_json_value(v) for v in row]
-                        if max_chars is not None:
-                            size += _json_size(values)
-                            if size > limit:
+                    cur = self._db.execute(sql, tuple(params))
+                    try:
+                        columns = [d[0] for d in cur.description or ()]
+                        # De a una fila: lo que pasa del tope no se calcula ni queda en memoria
+                        # (la fila que lo pasa sí se lee entera: _MAX_TEXT es por valor).
+                        for row in iter(cur.fetchone, None):
+                            if len(out) == max_rows:
+                                truncated = True
+                                break
+                            # Cota barata primero: el JSON nunca es más corto que el valor (un BLOB
+                            # va en hex, el doble), así que lo enorme no se convierte.
+                            if size + sum(_raw_size(v) for v in row) > limit:
                                 truncated, warning = True, too_big
                                 break
-                        out.append(values)
-                finally:
-                    cur.close()
-            except sqlite3.DataError:  # un valor pasó de _MAX_TEXT (o del límite de SQLite en 3.10)
-                truncated, warning = True, _VALUE_TOO_BIG
-            except MemoryError:  # en el servidor MCP, SQLite llegó a _MAX_HEAP_MB
-                truncated, warning = True, _TOO_MUCH_MEMORY
+                            values = [_json_value(v) for v in row]
+                            if max_chars is not None:
+                                size += _json_size(values)
+                                if size > limit:
+                                    truncated, warning = True, too_big
+                                    break
+                            out.append(values)
+                    finally:
+                        cur.close()
+                except sqlite3.DataError:  # un valor pasó de _MAX_TEXT (o del límite de SQLite en 3.10)
+                    truncated, warning = True, _VALUE_TOO_BIG
+                except MemoryError:  # en el servidor MCP, SQLite llegó a _MAX_HEAP_MB
+                    truncated, warning = True, _TOO_MUCH_MEMORY
             finally:
                 # Antes de soltar el candado: un interrupt() tardío no alcanza a otra consulta
                 # (sin consultas corriendo, SQLite lo ignora).
