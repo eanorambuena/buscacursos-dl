@@ -4,20 +4,28 @@
 """
 
 import asyncio
+import atexit
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from bc_scraper import mcp_server
-from bc_scraper.actions.collect import CollectCourses, build_course, build_section
-from bc_scraper.actions.schedule import process_schedule
-from bc_scraper.scraper import request, search, search_catalogo
-from mcp.server.mcpserver.exceptions import ToolError
+# Ninguna prueba toca el caché real del usuario.
+if "BC_CACHE_DIR" not in os.environ:
+    os.environ["BC_CACHE_DIR"] = tempfile.mkdtemp(prefix="bc-test-")
+    atexit.register(shutil.rmtree, os.environ["BC_CACHE_DIR"], True)
+
+from bc_scraper import mcp_server  # noqa: E402
+from bc_scraper.actions.collect import CollectCourses, build_course, build_section  # noqa: E402
+from bc_scraper.actions.schedule import process_schedule  # noqa: E402
+from bc_scraper.scraper import request, search, search_catalogo  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 RAW_SECTION = {
     "nrc": "10026", "initials": "IIC1103", "section": 1, "name": "Introducción a la Programación",
@@ -181,7 +189,8 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(post.call_args.args[2]["sigla"], "")
 
     def test_catalog_search_is_bounded(self):
-        rows = [{"initials": f"IIC{i:04}"} for i in range(300)]
+        rows = [{"initials": f"IIC{i:04}", "name": "Ramo", "credits": 10, "school": "Ingeniería",
+                 "level": "Pregrado", "relevance": "Vigente"} for i in range(300)]
         with mock.patch.object(mcp_server, "catalogo_search", return_value=rows):
             result = mcp_server.buscar_en_catalogo(sigla="IIC", limite=500)
         self.assertEqual((result["total"], len(result["ramos"]), result["truncado"]), (300, 200, True))
@@ -221,6 +230,9 @@ class McpServerTest(unittest.TestCase):
     def test_program_is_plain_text(self):
         with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
             self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")
+        raw = '<p class="x">Aprueba con nota < 4,0 si a<b</p><br/>Fin'
+        with mock.patch.object(mcp_server, "get_program", return_value=raw):
+            self.assertEqual(mcp_server.obtener_programa("IIC2233"), "Aprueba con nota < 4,0 si a<bFin")
 
     def test_unknown_sigla_requirements_is_an_error(self):
         with mock.patch.object(mcp_server, "get_requirements", return_value=("No tiene",) * 4), \
@@ -259,8 +271,11 @@ class DistributionTest(unittest.TestCase):
     def _json(self, rel):
         return json.loads((self.ROOT / rel).read_text(encoding="utf-8"))
 
-    def test_versions_match_pyproject(self):
-        version = re.search(r'^version = "(.+)"', (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+    def test_versions_match_package(self):
+        from bc_scraper import __version__ as version
+
+        self.assertIn('version = {attr = "bc_scraper.__version__"}',
+                      (self.ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(self._json("mcpb/manifest.json")["version"], version)
         self.assertEqual(self._json("plugins/buscacursos-uc/.claude-plugin/plugin.json")["version"], version)
 
@@ -276,6 +291,9 @@ class DistributionTest(unittest.TestCase):
         # Un zip de GitHub no necesita git en el computador del usuario (git+https sí).
         self.assertRegex(source, r"^https://github\.com/eanorambuena/buscacursos-dl/archive/.+\.zip$")
         self.assertEqual(spec["args"][-1], "buscacursos-mcp")
+        # Igual que la extensión (.python-version): sin fijarlo uv tomaría el Python más nuevo,
+        # para el que quizá aún no hay wheels de las dependencias.
+        self.assertEqual(spec["args"][spec["args"].index("--python") + 1], "3.12")
         self.assertEqual(spec["env"]["BC_COOKIES"], "${user_config.bc_cookies}")
 
     def test_cookie_settings_are_optional_everywhere(self):
