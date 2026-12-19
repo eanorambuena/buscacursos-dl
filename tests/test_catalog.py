@@ -154,9 +154,10 @@ class CatalogCacheTest(unittest.TestCase):
         for sql in slow:
             with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 0.3):
                 start = time.monotonic()
-                with self.assertRaises(sqlite3.OperationalError):
+                with self.assertRaises(sqlite3.OperationalError) as caught:
                     cache.query(sql, 1)
                 self.assertLess(time.monotonic() - start, 2)
+                self.assertIsNotNone(catalog_cache.too_slow(caught.exception))  # el corte real, no uno simulado
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
     def test_a_normal_query_finishes_while_another_thread_keeps_the_cpu_busy(self):
@@ -277,7 +278,7 @@ class CatalogCacheTest(unittest.TestCase):
         for sql in queries:
             answer = cache.query(sql, 5)
             self.assertEqual((answer["filas"], answer["truncado"]), ([], True), sql)
-            self.assertIn("millones de caracteres", answer["aviso"])
+            self.assertIn("10 MB", answer["aviso"])  # el límite de SQLite es en bytes, no caracteres
         # Después de una consulta cortada, la caché sigue respondiendo normal.
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
@@ -406,7 +407,8 @@ class StaleWhileRevalidateTest(unittest.TestCase):
             with self.assertRaises(ToolError) as caught:
                 mcp_server.buscar_en_catalogo(nombre="programación")
         self.assertIn("Catálogo UC no respondió", str(caught.exception))
-        self.assertIn("5 s", str(caught.exception))
+        self.assertIn("intenta de nuevo", str(caught.exception))
+        self.assertNotIn("acótala", str(caught.exception))  # aquí el modelo no escribe SQL
 
     def test_search_fallback_keeps_the_rows_when_only_the_count_runs_out_of_time(self):
         def down(cfg, sigla, nombre=""):
@@ -414,7 +416,7 @@ class StaleWhileRevalidateTest(unittest.TestCase):
 
         slow = mock.Mock()
         slow.query.side_effect = [{"columnas": ["sigla", "nombre"], "filas": [["IIC2233", "Programación"]],
-                                   "truncado": False}, sqlite3.OperationalError("interrupted")]
+                                   "truncado": True}, sqlite3.OperationalError("interrupted")]
         with mock.patch.object(mcp_server, "catalogo_search", down), \
                 mock.patch.object(mcp_server, "_cache", lambda: slow), \
                 mock.patch.object(mcp_server, "_cache_info", dict):
@@ -422,17 +424,38 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertEqual(result["ramos"], [{"sigla": "IIC2233", "nombre": "Programación"}])
         self.assertIsNone(result["total"])
         self.assertIn("total", result["aviso"])
+        slow.query.side_effect = [{"columnas": [], "filas": [], "truncado": True},
+                                  sqlite3.OperationalError("database is locked")]
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: slow), \
+                self.assertRaises(sqlite3.OperationalError):  # otro error no se esconde
+            mcp_server.buscar_en_catalogo(nombre="programación")
 
     def test_sql_tool_tells_a_slow_query_from_a_rejected_one(self):
         slow = mock.Mock()
         for error, said, unsaid in ((sqlite3.OperationalError("interrupted"), "pasó de 5 s", "rechazada"),
                                     (RuntimeError("can't start new thread"), "intenta de nuevo", "Solo se aceptan"),
+                                    (MemoryError(), "intenta de nuevo", "Solo se aceptan"),
                                     (sqlite3.OperationalError("no such table: x"), "rechazada", "pasó de")):
             slow.query.side_effect = error
             with mock.patch.object(mcp_server, "_cache", lambda: slow), self.assertRaises(ToolError) as caught:
                 mcp_server.consultar_catalogo("SELECT 1")
             self.assertIn(said, str(caught.exception))
             self.assertNotIn(unsaid, str(caught.exception))
+            self.assertNotIn(": )", str(caught.exception))  # un MemoryError viene sin texto
+
+    def test_search_fallback_does_not_count_again_what_it_already_has(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        cache = mock.Mock()
+        cache.query.return_value = {"columnas": ["sigla"], "filas": [["IIC2233"], ["IIC2333"]], "truncado": False}
+        with mock.patch.object(mcp_server, "catalogo_search", down), \
+                mock.patch.object(mcp_server, "_cache", lambda: cache), \
+                mock.patch.object(mcp_server, "_cache_info", dict):
+            result = mcp_server.buscar_en_catalogo(sigla="IIC23")
+        self.assertEqual((result["total"], result["truncado"]), (2, False))
+        self.assertEqual(cache.query.call_count, 1)  # sin truncar, las filas son todas: no se recorre de nuevo
 
     def test_search_fallback_counts_every_match(self):
         def down(cfg, sigla, nombre=""):

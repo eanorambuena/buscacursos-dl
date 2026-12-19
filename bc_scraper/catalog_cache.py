@@ -59,7 +59,7 @@ _MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
 # con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la memoria o
 # escribir GB en archivos temporales. Vale para todo el proceso, así que no lo pone cada caché.
 _MAX_HEAP_MB = 128
-_VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
+_VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} MB y "
                   "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero ocupa unos "
                     "10 MB, revisa la consulta.")
@@ -372,8 +372,8 @@ class CatalogCache:
             # El plazo lo vigila otro hilo con interrupt(), que SQLite revisa entre instrucciones
             # sin pedir el GIL: revisarlo desde SQLite (set_progress_handler) lo pedía cada N
             # instrucciones, y con otro hilo de Python ocupado una consulta corta se cortaba. Siguen
-            # pidiéndolo las funciones en Python (sin_tildes) y el propio hilo del plazo para
-            # llamar a interrupt(). Una sola llamada a una función (p. ej. instr sobre textos
+            # pidiéndolo leer cada fila, las funciones en Python (sin_tildes) y el propio hilo del
+            # plazo para llamar a interrupt(). Una sola llamada a una función (p. ej. instr sobre textos
             # enormes) no se interrumpe.
             watchdog = threading.Timer(_QUERY_SECONDS, self._db.interrupt)
             watchdog.daemon = True

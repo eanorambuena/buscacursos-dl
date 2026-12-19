@@ -252,13 +252,18 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
             cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
                                     "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
         except sqlite3.OperationalError as late:  # p. ej. con el servidor muy ocupado
-            raise ToolError(f"Catálogo UC no respondió y el caché tampoco. {too_slow(late) or late} {err}") from late
-        try:
-            total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
-        except sqlite3.OperationalError as late:  # las filas ya están: se devuelven sin el total
             if too_slow(late) is None:
                 raise
-            total, aviso = None, f"{aviso} No se alcanzó a contar el total."
+            raise ToolError("Catálogo UC no respondió y la búsqueda en el caché pasó del plazo porque el "
+                            f"servidor estaba ocupado: intenta de nuevo. {err}") from late
+        total = len(cached["filas"])  # sin truncar, ya están todas
+        if cached["truncado"]:
+            try:
+                total = _cache().query(f"SELECT COUNT(*) {where}", 1, params)["filas"][0][0]
+            except sqlite3.OperationalError as late:  # las filas ya están: se devuelven sin el total
+                if too_slow(late) is None:
+                    raise
+                total, aviso = None, f"{aviso} No se alcanzó a contar el total."
         return {"total": total, "truncado": cached["truncado"],
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
                 "fuente": "caché local", "datos": _cache_info(), "aviso": aviso}
@@ -327,7 +332,8 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
     try:
         result = _cache().query(sql, _limit(limite), max_chars=ANSWER_CHARS)
     except (RuntimeError, MemoryError) as err:  # el servidor no pudo, no la consulta
-        raise ToolError(f"No se pudo ejecutar la consulta ({type(err).__name__}: {err}); intenta de nuevo.") from err
+        detail = f"{type(err).__name__}: {err}" if str(err) else type(err).__name__  # MemoryError viene sin texto
+        raise ToolError(f"No se pudo ejecutar la consulta ({detail}); intenta de nuevo.") from err
     except Exception as err:  # SQL inválido, escritura o consulta muy lenta
         raise ToolError(too_slow(err) or f"Consulta rechazada ({type(err).__name__}: {err}). Solo se aceptan "
                         "SELECT sobre ramos, requisitos y equivalencias, de menos de 5 s.") from err
@@ -388,9 +394,10 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
 - from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
   {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin los topes de caracteres y
   de memoria de `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza
-  OperationalError, y desde Python 3.11 64 columnas por fila, que también lo lanza, y 10 millones de
-  caracteres por valor, que cortan la consulta con un `aviso` o hacen que la función que lo armaría
-  devuelva NULL, como printf). Crea la caché una vez (cache = CatalogCache(), unos 0,4 s) y úsala para
+  OperationalError, y desde Python 3.11 64 columnas por fila, que también lo lanza, y 10 MB por valor
+  (en bytes: una letra con tilde ocupa 2), que cortan la consulta con un `aviso` o hacen que la función
+  que lo armaría devuelva NULL, como printf; leer cada fila pide el GIL, así que con otro hilo de la
+  receta ocupado una consulta de muchas filas puede pasar del plazo). Crea la caché una vez (cache = CatalogCache(), unos 0,4 s) y úsala para
   todo; para muchos ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla),
   .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
