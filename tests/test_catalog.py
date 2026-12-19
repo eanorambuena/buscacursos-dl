@@ -428,8 +428,27 @@ class StaleWhileRevalidateTest(unittest.TestCase):
                                   sqlite3.OperationalError("database is locked")]
         with mock.patch.object(mcp_server, "catalogo_search", down), \
                 mock.patch.object(mcp_server, "_cache", lambda: slow), \
-                self.assertRaises(sqlite3.OperationalError):  # otro error no se esconde
+                self.assertRaises(ToolError) as caught:  # otro error no se esconde: el cliente ve su texto
             mcp_server.buscar_en_catalogo(nombre="programación")
+        self.assertIn("database is locked", str(caught.exception))
+
+    def test_search_fallback_explains_an_error_of_the_cache(self):
+        # Sin ToolError, el SDK de MCP le muestra al cliente solo "Error executing tool".
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        with mock.patch.object(mcp_server, "catalogo_search", down), self.assertRaises(ToolError) as caught:
+            mcp_server.buscar_en_catalogo(nombre="a" * 60000)  # LIKE con patrón de más de 50 000 bytes
+        self.assertIn("Catálogo UC no respondió", str(caught.exception))
+        self.assertIn("too complex", str(caught.exception))
+
+    def test_search_fallback_takes_percent_and_underscore_literally(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        for nombre in ("%", "_"):  # tal cual, no como comodines de LIKE
+            with mock.patch.object(mcp_server, "catalogo_search", down):
+                self.assertEqual(mcp_server.buscar_en_catalogo(nombre=nombre)["total"], 0)
 
     def test_sql_tool_tells_a_slow_query_from_a_rejected_one(self):
         slow = mock.Mock()
