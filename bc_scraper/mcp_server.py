@@ -374,8 +374,11 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
 _RECETA_TOOLS = ("listar_recetas", "guardar_receta", "ejecutar_receta")
 _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True}):
 - from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
-  {columnas, filas, truncado} (todas las filas hasta max_filas, sin el tope de caracteres de
-  `consultar_catalogo`), .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
+  {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin el tope de caracteres de
+  `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza OperationalError, y
+  128 MB de memoria, que corta con un `aviso`; desde Python 3.11 también 64 columnas y 10 millones
+  de caracteres por valor),
+  .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,

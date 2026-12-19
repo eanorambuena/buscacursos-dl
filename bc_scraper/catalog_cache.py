@@ -54,9 +54,18 @@ _QUERY_SECONDS = 5.0
 # para un MCP (25 mil tokens), aun con textos llenos de siglas (unos 2,5 caracteres por token).
 ANSWER_CHARS = 60_000
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
-_MAX_COLUMNS = 64  # con _MAX_TEXT, una fila no pasa de unos 640 MB (las tablas tienen 11 columnas)
+_MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
+# Tope de la memoria de SQLite en todo el proceso (el catálogo cargado usa menos de 16 MB).
+# Junto con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la
+# memoria o escribir GB en archivos temporales. La pragma solo puede bajarlo.
+_MAX_HEAP_MB = 128
+# Cada cuántas instrucciones de SQLite se revisa el plazo: con 10 000, una consulta de filas
+# caras pasaba varios segundos del plazo; con 100 no se nota en las consultas normales.
+_CHECK_EVERY = 100
 _VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
                   "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
+_TOO_MUCH_MEMORY = (f"La consulta necesitaba más de {_MAX_HEAP_MB} MB de memoria y se detuvo: el "
+                    "catálogo entero ocupa menos, revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
 
@@ -161,7 +170,10 @@ class CatalogCache:
         self._read_only = False
         self._deadline = 0.0
         self._db.set_authorizer(self._authorize)
-        self._db.set_progress_handler(lambda: self._read_only and time.monotonic() > self._deadline, 10000)
+        self._db.set_progress_handler(lambda: self._read_only and time.monotonic() > self._deadline,
+                                      _CHECK_EVERY)
+        self._db.execute("PRAGMA temp_store = MEMORY")
+        self._db.execute(f"PRAGMA hard_heap_limit = {_MAX_HEAP_MB * 1_000_000}")
         if hasattr(self._db, "setlimit"):  # Python 3.11+
             self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_TEXT)
             self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
@@ -361,6 +373,8 @@ class CatalogCache:
                     cur.close()
             except sqlite3.DataError:  # un valor pasó de _MAX_TEXT (o del límite de SQLite en 3.10)
                 truncated, warning = True, _VALUE_TOO_BIG
+            except MemoryError:  # SQLite llegó a _MAX_HEAP_MB
+                truncated, warning = True, _TOO_MUCH_MEMORY
             finally:
                 self._read_only = False
         result: Dict[str, Any] = {"columnas": columns, "filas": out, "truncado": truncated}

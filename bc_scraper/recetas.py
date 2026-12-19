@@ -150,8 +150,8 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
                                       timeout=seconds, env=env,
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired:
-                return {"codigo_salida": None, "salida": _tail(out),
-                        "error": f"La receta superó el tiempo máximo de {seconds} s y se detuvo.",
+                stopped = f"La receta superó el tiempo máximo de {seconds} s y se detuvo."
+                return {"codigo_salida": None, "salida": _tail(out), "error": f"{stopped}\n{_tail(err)}".strip(),
                         "carpeta": str(workdir)}
             return {"codigo_salida": done.returncode, "salida": _tail(out), "error": _tail(err),
                     "carpeta": str(workdir)}

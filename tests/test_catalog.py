@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -141,14 +142,38 @@ class CatalogCacheTest(unittest.TestCase):
         self.assertEqual(len(cache.query("SELECT * FROM ramos JOIN requisitos USING (sigla) "
                                          "JOIN equivalencias USING (sigla)", 1)["columnas"]), 14)
 
-    def test_a_query_that_never_ends_is_stopped(self):
+    def test_a_query_that_runs_too_long_is_stopped_on_time(self):
         cache, _ = _fresh_cache()
         from bc_scraper import catalog_cache
-        endless = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c"
-        with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 0.2):
-            with self.assertRaises(sqlite3.OperationalError):
-                cache.query(endless, 1)
+        # Una que tarda minutos con filas baratas, y otra con filas caras (unos 15 ms cada una):
+        # SQLite revisa el plazo cada N instrucciones, así que con N grande la segunda no se corta.
+        slow = ["WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 1e9) "
+                "SELECT count(*) FROM c",
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 400) "
+                "SELECT sum(length(hex(randomblob(4000000)))) FROM c"]
+        for sql in slow:
+            with mock.patch.object(catalog_cache, "_QUERY_SECONDS", 0.3):
+                start = time.monotonic()
+                with self.assertRaises(sqlite3.OperationalError):
+                    cache.query(sql, 1)
+                self.assertLess(time.monotonic() - start, 2)
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
+
+    def test_a_query_that_needs_too_much_memory_stops_without_spilling_to_disk(self):
+        # Ordenar filas enormes llenaba la memoria y, sin temp_store=MEMORY, escribía GB en
+        # archivos temporales; con el tope de memoria de SQLite se detiene con un aviso.
+        cache, _ = _fresh_cache()
+        self.assertEqual(cache._db.execute("PRAGMA temp_store").fetchone(), (2,))
+        limit = cache._db.execute("PRAGMA hard_heap_limit").fetchone()[0]  # vale para todo el proceso
+        self.assertTrue(0 < limit <= 128_000_000, limit)
+        before = cache.query("SELECT * FROM ramos ORDER BY sigla", 1000)
+        start = time.monotonic()
+        answer = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 60) "
+                             "SELECT randomblob(9000000) FROM c ORDER BY 1", 1)
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual((answer["filas"], answer["truncado"]), ([], True))
+        self.assertIn("MB de memoria", answer["aviso"])
+        self.assertEqual(cache.query("SELECT * FROM ramos ORDER BY sigla", 1000), before)
 
     def test_a_huge_value_stops_the_query_instead_of_filling_memory(self):
         cache, _ = _fresh_cache()
@@ -1050,10 +1075,13 @@ class RecetasTest(unittest.TestCase):
         self.assertEqual(set(recetas.directory().glob(".suelta-*")), before)
 
     def test_a_recipe_that_runs_out_of_time_says_where_its_files_are(self):
-        code = "import time\nopen('a_medias.txt', 'w').write('x')\nprint('empecé', flush=True)\ntime.sleep(30)"
-        out = recetas.run(code=code, seconds=1)
+        code = ("import sys, time\nopen('a_medias.txt', 'w').write('x')\nprint('empecé', flush=True)\n"
+                "print('esperando la UC', file=sys.stderr, flush=True)\ntime.sleep(60)")
+        out = recetas.run(code=code, seconds=3)
         self.assertIsNone(out["codigo_salida"])
         self.assertIn("empecé", out["salida"])
+        self.assertIn("tiempo máximo de 3 s", out["error"])
+        self.assertIn("esperando la UC", out["error"])  # lo que dice dónde se quedó pegada
         self.assertTrue((Path(out["carpeta"]) / "a_medias.txt").is_file())
 
     def test_save_list_and_run_by_name(self):
