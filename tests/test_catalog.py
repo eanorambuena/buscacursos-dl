@@ -159,9 +159,42 @@ class CatalogCacheTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - start, 2)
         self.assertEqual(cache.query("SELECT 1", 5)["filas"], [[1]])
 
+    def test_a_cache_is_freed_without_gc_and_leaves_the_process_memory_alone(self):
+        # Las recetas corren sin gc: un ciclo self -> conexión -> callbacks -> self dejaba cada
+        # caché viva (unos 10 MB). Y el tope de memoria de SQLite vale para todo el proceso, así
+        # que lo pone el servidor MCP, no cada caché (una receta crea las que quiera).
+        probe = textwrap.dedent("""
+            import gc, sqlite3, sys, tempfile, weakref
+            from pathlib import Path
+            from bc_scraper.catalog_cache import CatalogCache
+            gc.disable()
+            seed = [{"sigla": "IIC2233", "nombre": "Programación Avanzada"}]
+            refs = []
+            for _ in range(3):
+                cache = CatalogCache(Path(tempfile.mkdtemp()), seed=seed)
+                cache.query("SELECT 1", 1)
+                refs.append(weakref.ref(cache))
+                del cache
+            limit = sqlite3.connect(":memory:").execute("PRAGMA hard_heap_limit").fetchone()[0]
+            print(sum(r() is not None for r in refs), limit)
+        """)
+        done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
+                              cwd=Path(__file__).resolve().parent.parent)
+        self.assertEqual(done.stdout.split(), ["0", "0"], done.stderr)
+
+    def test_the_server_caps_sqlite_memory_before_loading_the_cache(self):
+        calls = []
+        with mock.patch.object(mcp_server, "_cache_instance", None), \
+                mock.patch.object(mcp_server, "limit_sqlite_memory", lambda: calls.append("tope")), \
+                mock.patch.object(mcp_server, "CatalogCache", lambda: calls.append("caché")):
+            mcp_server._cache()
+        self.assertEqual(calls, ["tope", "caché"])
+
     def test_a_query_that_needs_too_much_memory_stops_without_spilling_to_disk(self):
         # Ordenar filas enormes llenaba la memoria y, sin temp_store=MEMORY, escribía GB en
         # archivos temporales; con el tope de memoria de SQLite se detiene con un aviso.
+        from bc_scraper.catalog_cache import limit_sqlite_memory
+        limit_sqlite_memory()  # lo que hace el servidor MCP al arrancar
         cache, _ = _fresh_cache()
         self.assertEqual(cache._db.execute("PRAGMA temp_store").fetchone(), (2,))
         limit = cache._db.execute("PRAGMA hard_heap_limit").fetchone()[0]  # vale para todo el proceso
@@ -172,7 +205,7 @@ class CatalogCacheTest(unittest.TestCase):
                              "SELECT randomblob(9000000) FROM c ORDER BY 1", 1)
         self.assertLess(time.monotonic() - start, 3)
         self.assertEqual((answer["filas"], answer["truncado"]), ([], True))
-        self.assertIn("MB de memoria", answer["aviso"])
+        self.assertIn("sin memoria", answer["aviso"])
         self.assertEqual(cache.query("SELECT * FROM ramos ORDER BY sigla", 1000), before)
 
     def test_a_huge_value_stops_the_query_instead_of_filling_memory(self):

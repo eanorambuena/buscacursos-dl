@@ -51,13 +51,13 @@ echo "OK  obtener_requisitos(IIC2233) consultó Catálogo UC en vivo"
 send '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"buscar_en_catalogo","arguments":{"nombre":"programación avanzada","limite":3}}}'
 cat=$(read_id 5) || fail "sin respuesta a buscar_en_catalogo"
 # Catálogo guarda los nombres sin tildes: si "ó" llegara corrupto, no habría resultados.
-[[ $cat =~ \\\"total\\\":\ [1-9] ]] || fail "buscar_en_catalogo con tildes falló: ${cat:0:300}"
+[[ $cat =~ \\\"total\\\":\ ?[1-9] ]] || fail "buscar_en_catalogo con tildes falló: ${cat:0:300}"
 echo "OK  buscar_en_catalogo('programación avanzada') con tildes"
 
 # La pregunta inversa sale de la foto del catálogo que viene en el paquete.
 send '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"consultar_catalogo","arguments":{"sql":"SELECT COUNT(*) FROM requisitos WHERE requiere = '"'"'MAT1610'"'"'"}}}'
 inv=$(read_id 6) || fail "sin respuesta a consultar_catalogo"
-count='filas\\": \[(\\n| )*\[(\\n| )*[1-9]'   # el JSON viene indentado: \n literales
+count='filas\\":(\\n| )*\[(\\n| )*\[(\\n| )*[1-9]'   # con o sin sangría (mcp 2.3 sangra; 2.4 no)
 [[ $inv =~ $count ]] || fail "consultar_catalogo no encontró ramos que piden MAT1610: ${inv:0:300}"
 echo "OK  consultar_catalogo: ramos que piden MAT1610, sin consultar a la UC"
 
@@ -65,7 +65,7 @@ echo "OK  consultar_catalogo: ramos que piden MAT1610, sin consultar a la UC"
 code='import requests\nprint(requests.get(\"https://catalogo.uc.cl/\", timeout=30).status_code)\ntry:\n    requests.get(\"https://example.com/\", timeout=10)\n    print(\"FUERA\")\nexcept Exception:\n    print(\"bloqueado\")'
 send '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ejecutar_receta","arguments":{"codigo":"'"$code"'","segundos":90}}}'
 rec=$(read_id 7) || fail "sin respuesta a ejecutar_receta"
-[[ $rec == *bloqueado* && $rec != *FUERA* && $rec =~ codigo_salida\\\":\ 0 ]] || fail "ejecutar_receta falló: ${rec:0:500}"
+[[ $rec == *bloqueado* && $rec != *FUERA* && $rec =~ codigo_salida\\\":\ ?0 ]] || fail "ejecutar_receta falló: ${rec:0:500}"
 echo "OK  ejecutar_receta: consulta la UC y no puede salir a otros sitios"
 
 pid=$SRV_PID

@@ -29,7 +29,7 @@ from mcp.types import ToolAnnotations
 from . import __version__, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
-from .catalog_cache import ANSWER_CHARS, CatalogCache, sin_tildes
+from .catalog_cache import ANSWER_CHARS, CatalogCache, limit_sqlite_memory, sin_tildes
 from .scraper.banner import banner_quota
 from .scraper.programs import get_program
 from .scraper.request import BotChallengeError
@@ -215,6 +215,7 @@ def _cache() -> CatalogCache:
     global _cache_instance
     with _cache_lock:
         if _cache_instance is None:
+            limit_sqlite_memory()
             _cache_instance = CatalogCache()
         return _cache_instance
 
@@ -376,8 +377,7 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
 - from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
   {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin el tope de caracteres de
   `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza OperationalError, y
-  128 MB de memoria, que corta con un `aviso`; desde Python 3.11 también 64 columnas y 10 millones
-  de caracteres por valor),
+  desde Python 3.11 64 columnas y 10 millones de caracteres por valor, que cortan con un `aviso`),
   .get(sigla), .siglas(prefijo), .upsert([registros]), .stats(); mismas tablas.
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).

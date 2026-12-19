@@ -48,25 +48,53 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _QUERY_SECONDS = 5.0
-# Tope de las filas que una herramienta MCP devuelve, en JSON con la sangría del SDK (las
-# recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos
-# 45 mil; con esto la respuesta apunta a quedar dentro del límite por defecto de Claude Code
-# para un MCP (25 mil tokens), aun con textos llenos de siglas (unos 2,5 caracteres por token).
+# Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las
+# recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos 45 mil
+# con la sangría de mcp 2.3 (2.4 no sangra: menos); con esto la respuesta apunta a quedar dentro
+# del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos llenos de
+# siglas (unos 2,5 caracteres por token).
 ANSWER_CHARS = 60_000
 _MAX_TEXT = 10_000_000  # tope de un texto o blob armado en una consulta
 _MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
-# Tope de la memoria de SQLite en todo el proceso (el catálogo cargado usa menos de 16 MB).
-# Junto con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la
-# memoria o escribir GB en archivos temporales. La pragma solo puede bajarlo.
+# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 10 MB). Junto
+# con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la memoria o
+# escribir GB en archivos temporales. Vale para todo el proceso, así que no lo pone cada caché.
 _MAX_HEAP_MB = 128
-# Cada cuántas instrucciones de SQLite se revisa el plazo: con 10 000, una consulta de filas
-# caras pasaba varios segundos del plazo; con 100 no se nota en las consultas normales.
+# Cada cuántas instrucciones de SQLite se revisa el plazo: con 10 000, una consulta de muchas
+# filas caras pasaba varios segundos del plazo; con 100 no se nota en las consultas normales.
+# Una sola llamada a una función (p. ej. instr sobre textos enormes) no se interrumpe.
 _CHECK_EVERY = 100
 _VALUE_TOO_BIG = (f"Un valor de la consulta pasaba de {_MAX_TEXT // 1_000_000} millones de caracteres y "
                   "se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
-_TOO_MUCH_MEMORY = (f"La consulta necesitaba más de {_MAX_HEAP_MB} MB de memoria y se detuvo: el "
-                    "catálogo entero ocupa menos, revisa la consulta.")
+_TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero ocupa unos "
+                    "10 MB, revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
+
+
+def limit_sqlite_memory() -> None:
+    """Pone el tope de memoria de SQLite para todo el proceso (solo se puede bajar). No
+    rige donde SQLite se compiló sin la cuenta de memoria (SQLITE_DEFAULT_MEMSTATUS=0)."""
+    with sqlite3.connect(":memory:") as db:
+        db.execute(f"PRAGMA hard_heap_limit = {_MAX_HEAP_MB * 1_000_000}")
+    db.close()
+
+
+class _Guard:
+    """Autorizador y plazo de las consultas. Va aparte de CatalogCache para que la conexión
+    no apunte de vuelta a la caché: sin ese ciclo, una caché se libera sin el gc (las recetas
+    corren sin él)."""
+
+    def __init__(self) -> None:
+        self.read_only = False
+        self.deadline = 0.0
+
+    def authorize(self, action: int, *_: Any) -> int:
+        if action == sqlite3.SQLITE_ATTACH or (self.read_only and action not in _READ_ONLY):
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def expired(self) -> bool:
+        return self.read_only and time.monotonic() > self.deadline
 
 
 def _today() -> str:
@@ -146,7 +174,7 @@ def _raw_size(value: Any) -> int:
 
 def _json_size(values: List[Any]) -> int:
     """Lo que ocupa una fila en la respuesta: JSON sin escapar los acentos, más la sangría
-    con que el SDK la manda (unos 8 caracteres por valor)."""
+    con que mcp 2.3 la manda (unos 8 caracteres por valor; mcp 2.4 ya no sangra)."""
     return len(json.dumps(values, ensure_ascii=False)) + 8 * len(values) + 8
 
 
@@ -167,13 +195,10 @@ class CatalogCache:
         self._db.create_function("sin_tildes", 1, sin_tildes, deterministic=True)
         # El autorizador y el límite de tiempo quedan puestos siempre y se activan solo en
         # `query` (en Python 3.10, set_authorizer(None) no los quitaba). ATTACH nunca.
-        self._read_only = False
-        self._deadline = 0.0
-        self._db.set_authorizer(self._authorize)
-        self._db.set_progress_handler(lambda: self._read_only and time.monotonic() > self._deadline,
-                                      _CHECK_EVERY)
+        self._guard = _Guard()
+        self._db.set_authorizer(self._guard.authorize)
+        self._db.set_progress_handler(self._guard.expired, _CHECK_EVERY)
         self._db.execute("PRAGMA temp_store = MEMORY")
-        self._db.execute(f"PRAGMA hard_heap_limit = {_MAX_HEAP_MB * 1_000_000}")
         if hasattr(self._db, "setlimit"):  # Python 3.11+
             self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX_TEXT)
             self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
@@ -201,11 +226,6 @@ class CatalogCache:
         self._db.commit()
         if self._overlay and len(lines) > len(self._seen) + _COMPACT_EVERY:
             self._compact()
-
-    def _authorize(self, action: int, *_: Any) -> int:
-        if action == sqlite3.SQLITE_ATTACH or (self._read_only and action not in _READ_ONLY):
-            return sqlite3.SQLITE_DENY
-        return sqlite3.SQLITE_OK
 
     # --- overlay ---------------------------------------------------------------------
 
@@ -345,8 +365,8 @@ class CatalogCache:
         columns: List[str] = []
         size, truncated, warning = 0, False, None
         with self._lock:
-            self._deadline = time.monotonic() + _QUERY_SECONDS
-            self._read_only = True
+            self._guard.deadline = time.monotonic() + _QUERY_SECONDS
+            self._guard.read_only = True
             try:
                 cur = self._db.execute(sql, tuple(params))
                 try:
@@ -373,10 +393,10 @@ class CatalogCache:
                     cur.close()
             except sqlite3.DataError:  # un valor pasó de _MAX_TEXT (o del límite de SQLite en 3.10)
                 truncated, warning = True, _VALUE_TOO_BIG
-            except MemoryError:  # SQLite llegó a _MAX_HEAP_MB
+            except MemoryError:  # en el servidor MCP, SQLite llegó a _MAX_HEAP_MB
                 truncated, warning = True, _TOO_MUCH_MEMORY
             finally:
-                self._read_only = False
+                self._guard.read_only = False
         result: Dict[str, Any] = {"columnas": columns, "filas": out, "truncado": truncated}
         if warning:
             result["aviso"] = warning
