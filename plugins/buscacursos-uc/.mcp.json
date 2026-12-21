@@ -3,6 +3,8 @@
     "buscacursos": {
       "command": "uvx",
       "args": [
+        "--python",
+        "3.12",
         "--from",
         "https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip",
         "buscacursos-mcp"

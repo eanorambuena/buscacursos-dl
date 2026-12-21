@@ -2,7 +2,7 @@
   "manifest_version": "0.4",
   "name": "buscacursos-uc",
   "display_name": "Buscacursos UC",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.",
   "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Las vacantes por escuela necesitan cookies de un navegador que haya pasado la verificación anti-bots de buscacursos.uc.cl; el resto de las herramientas funciona sin ellas.",
   "author": {
@@ -31,7 +31,13 @@
     {"name": "listar_periodos", "description": "Periodos académicos que Buscacursos permite consultar hoy."},
     {"name": "buscar_secciones", "description": "Secciones de un periodo por sigla, prefijo o NRC: profesores, horario, sala y vacantes."},
     {"name": "buscar_en_catalogo", "description": "Ramos de Catálogo UC por sigla, prefijo o nombre."},
-    {"name": "obtener_requisitos", "description": "Prerrequisitos, restricciones y equivalencias de un ramo."},
+    {"name": "obtener_requisitos", "description": "Prerrequisitos, restricciones y equivalencias de un ramo, revalidados contra Catálogo UC."},
+    {"name": "consultar_catalogo", "description": "Preguntas sobre todos los ramos a la vez (p. ej. qué ramos piden MAT1610) con SQL de solo lectura sobre el caché local."},
+    {"name": "actualizar_catalogo", "description": "Refresca el caché local con Catálogo UC, entero o por prefijo, y dice cuánto tardará."},
+    {"name": "listar_recetas", "description": "Scripts guardados que responden preguntas que ninguna herramienta cubre."},
+    {"name": "guardar_receta", "description": "Guarda una receta: un script en Python que usa buscacursos-dl."},
+    {"name": "ejecutar_receta", "description": "Corre una receta con límites (solo sitios de la UC, escribe solo en su carpeta de salidas). Es una barrera contra descuidos, no un aislamiento: revisa el script antes de aceptar."},
+    {"name": "actualizar_extension", "description": "Revisa el repositorio y descarga la versión nueva de la extensión, si la hay."},
     {"name": "obtener_programa", "description": "Programa oficial del ramo."},
     {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa (requiere cookies)."}
   ],

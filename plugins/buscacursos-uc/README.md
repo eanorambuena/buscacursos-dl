@@ -2,11 +2,11 @@
 
 Agrega a Claude el servidor MCP de [buscacursos-dl](https://github.com/eanorambuena/buscacursos-dl), para preguntarle por secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.
 
-Hay dos formas de instalarlo, según dónde uses Claude. La CI "Instalación limpia" ejecuta los comandos de ambas en Windows, macOS y Linux partiendo de un computador sin Python ni caché de uv; la extensión `.mcpb` todavía no se ha probado dentro de la app Claude Desktop.
+Hay dos formas de instalarlo, según dónde uses Claude. La CI "Instalación limpia" ejecuta los comandos de ambas en Windows, macOS y Linux partiendo de un computador sin Python ni caché de uv, y la extensión `.mcpb` se probó en Claude Desktop para Windows.
 
 ## Claude Desktop (chat normal): extensión `.mcpb`
 
-1. Descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) (aparece desde la versión `v0.2.0`).
+1. Descarga `buscacursos-uc.mcpb` desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/).
 2. Ábrelo con doble clic, o en Claude Desktop ve a **Configuración → Extensiones** y arrástralo ahí.
 3. Pulsa **Instalar**. Según la especificación MCPB, Claude Desktop descarga Python y las dependencias por su cuenta: no hay que instalar nada más. Necesita una versión de Claude Desktop que soporte extensiones de tipo `uv` (manifest 0.4); si la tuya no la acepta, actualízala o usa el plugin.
 
@@ -31,7 +31,7 @@ Después **cierra Claude por completo y vuelve a abrirlo** para que vea `uv`. En
 No hace falta Python ni `git`. La primera vez uv descarga Python y las dependencias (unos 40 MB): puede tardar uno o dos minutos. Si el servidor no alcanza a iniciar, en Claude Code usa `/mcp` → **Reconnect**, o déjalo listo de antemano con:
 
 ```
-uvx --from https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip buscacursos-mcp --help
+uvx --python 3.12 --from https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip buscacursos-mcp --help
 ```
 
 En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si usas Claude Code en WSL, y en Windows si usas Claude Desktop.
@@ -50,9 +50,17 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 | `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
 | `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
 | `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
-| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias. |
-| `obtener_programa` | Texto del programa del curso. |
+| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias, leídos en vivo. |
+| `consultar_catalogo` | Preguntas sobre todos los ramos a la vez (p. ej. qué ramos piden MAT1610) sobre el caché local, con la fecha de los datos. |
+| `actualizar_catalogo` | Refresca el caché con Catálogo UC y avisa cuánto tardará. |
+| `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts que Claude escribe con buscacursos-dl para preguntas nuevas; tienen límites (solo sitios `*.uc.cl`, escriben solo en su carpeta de salidas) contra descuidos, no contra código hecho para escapar: Claude pide confirmación antes de correrlos, léelos antes de aceptar. |
+| `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
+| `obtener_programa` | Texto del programa del curso, leído en vivo (si Catálogo UC no responde, el guardado en el caché, con su fecha). |
 | `obtener_vacantes` | Vacantes de una sección por escuela (necesita cookies, ver abajo). |
+
+## Actualizaciones
+
+No hace falta reinstalar. Una vez al día el servidor revisa si `main` tiene una versión mayor; si la hay, baja solo el paquete, comprueba que arranque y la usa desde el siguiente inicio de Claude (o tras `/mcp` → **Reconnect**). Para revisar en el momento usa `/actualizar-buscacursos` o pídele a Claude "actualiza buscacursos". `BC_AUTOUPDATE=0` lo desactiva.
 
 ## Cookies (opcional)
 

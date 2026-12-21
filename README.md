@@ -24,7 +24,7 @@ Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para d
 
 Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" lo instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
 
-- **Claude Desktop (chat normal), sin instalar nada más**: descarga `buscacursos-uc.mcpb` desde [Releases](https://github.com/eanorambuena/buscacursos-dl/releases) (desde la versión `v0.2.0`) y ábrelo con doble clic (o arrástralo a Configuración → Extensiones). Claude Desktop descarga Python y las dependencias por su cuenta (aún no probado dentro de la app).
+- **Claude Desktop (chat normal), sin instalar nada más**: descarga `buscacursos-uc.mcpb` desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/) (rama `gh-pages`) y ábrelo con doble clic (o arrástralo a Configuración → Extensiones). Claude Desktop descarga Python y las dependencias por su cuenta (probado en Claude Desktop para Windows).
 - **Claude Code o Cowork, como plugin** (requiere [uv](https://docs.astral.sh/uv/getting-started/installation/); en Windows `winget install --id=astral-sh.uv -e`):
 
   ```
@@ -41,9 +41,19 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 | `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
 | `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
 | `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
-| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias. |
-| `obtener_programa` | Texto del programa del curso. |
+| `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias, leídos en vivo (y guardados en el caché). |
+| `consultar_catalogo` | Preguntas sobre todos los ramos a la vez con SQL de solo lectura sobre el caché local, p. ej. qué ramos piden MAT1610 o qué programas mencionan un tema. Dice la fecha de los datos. |
+| `actualizar_catalogo` | Refresca el caché con Catálogo UC (todo o un prefijo) y avisa cuánto tardará. |
+| `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts en Python que Claude escribe con buscacursos-dl para preguntas que ninguna herramienta cubre; corren aislados (ver abajo). |
+| `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
+| `obtener_programa` | Texto del programa del curso, leído en vivo (y guardado en el caché). |
 | `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |
+
+**Caché del catálogo.** El paquete trae una foto de los ~43 000 ramos de Catálogo UC con todo lo que Catálogo UC dice de cada uno (nombre en inglés, descripción, créditos, escuela, vigencia, requisitos, restricciones, equivalencias) y sus programas (el de cada ramo que tiene uno), descargada completa al publicar cada versión, y cada respuesta en vivo la actualiza (en la carpeta de caché del usuario: `%LOCALAPPDATA%\buscacursos-dl` en Windows, `~/Library/Caches/buscacursos-dl` en macOS, `~/.cache/buscacursos-dl` en Linux; `BC_CACHE_DIR` la cambia). Las preguntas sobre un ramo se responden en vivo; las preguntas sobre muchos ramos salen del caché al instante, con la fecha de los datos, y Claude ofrece refrescarlos si hace falta (*stale-while-revalidate*).
+
+**Recetas.** Cuando ninguna herramienta responde una pregunta, Claude puede escribir un script que use buscacursos-dl, correrlo y guardarlo para la próxima. Las recetas corren en otro proceso con límites: solo se conectan a sitios `*.uc.cl`, no lanzan programas, solo cargan los módulos nativos de una lista blanca (casi toda la biblioteca estándar y las dependencias de buscacursos-dl; quedan fuera, p. ej., `ctypes`, `tracemalloc`, `faulthandler` y `cProfile`) y solo escriben en su carpeta de salidas (`<caché>/recetas/salidas`), en la carpeta temporal y en los archivos del caché del catálogo (ramos y programas); no pueden cambiar las recetas guardadas ni el Python que las corre. Es una barrera dentro de Python (audit hooks de [PEP 578](https://peps.python.org/pep-0578/)) contra errores y descuidos del asistente, no un sandbox del sistema operativo: los audit hooks no se diseñaron para contener código escrito a propósito para escapar, y las revisiones de seguridad siguen encontrando caminos nuevos. La protección real es que Claude te pide confirmación antes de ejecutar o guardar una receta: léela antes de aceptar. Por HTTP (`--http`) las recetas y la actualización están desactivadas.
+
+**Actualizaciones.** Una vez al día el servidor revisa la versión de la rama `main` en GitHub; si hay una mayor, baja solo el paquete `bc_scraper`, comprueba que arranque con lo instalado y la usa desde el siguiente inicio (si no arranca, sigue con la anterior). Para revisar en el momento, pídele a Claude "actualiza buscacursos" o usa `/actualizar-buscacursos` en Claude Code. `BC_AUTOUPDATE=0` lo desactiva.
 
 `obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y guárdalas en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en la variable de entorno `BC_COOKIES` si lanzas el servidor a mano). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
 

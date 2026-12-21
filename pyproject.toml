@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "buscacursos-dl"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Scraper de Buscacursos y Catálogo UC, con servidor MCP para Claude"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,7 +14,13 @@ dependencies = [
 ]
 
 [project.scripts]
-buscacursos-mcp = "bc_scraper.mcp_server:main"
+buscacursos-mcp = "bc_scraper.launcher:main"
 
 [tool.setuptools.packages.find]
 include = ["bc_scraper*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "bc_scraper.__version__"}
+
+[tool.setuptools.package-data]
+bc_scraper = ["data/*.gz"]
