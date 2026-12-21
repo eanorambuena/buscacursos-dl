@@ -547,7 +547,7 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
         if not cached:
             raise ToolError(f"{err}; intenta de nuevo en un rato.") if isinstance(err, ValueError) else err
         return {**cached, "fuente": "caché local",
-                "aviso": f"Catálogo UC no respondió; este programa es del {cached['actualizado']}. {err}"}
+                "aviso": f"No se pudo leer el programa en Catálogo UC; este es del {cached['actualizado']}. {err}"}
     if program is None:
         if not cached:
             raise ToolError(f"Catálogo UC no tiene programa para {sigla}; verifica la sigla con `buscar_en_catalogo`.")

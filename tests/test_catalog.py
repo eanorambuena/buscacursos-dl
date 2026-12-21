@@ -434,6 +434,16 @@ class ProgramCacheTest(unittest.TestCase):
         self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))  # sigue en memoria
         self.assertEqual(cache.program("MAT1620")["programa"], "CURSO : CALCULO II")
 
+    def test_an_unreadable_catalog_file_keeps_the_saved_programs(self):
+        cache, directory = _fresh_cache()
+        cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22")
+        (directory / "catalogo.jsonl").mkdir()  # el otro archivo del caché, ilegible
+        again, _ = _fresh_cache(directory)
+        self.assertEqual(again.program("MAT1620")["programa"], "CURSO : CALCULO II")
+        cache.save_program("EYP1016", "ok", "2026-12-23")  # otro proceso guarda uno más
+        again.reload()
+        self.assertEqual(again.program("EYP1016")["programa"], "ok")
+
     def test_a_program_saved_the_day_of_the_seed_beats_the_seed(self):
         cache, directory = _fresh_cache()
         cache.save_program("MAT1610", "leído el mismo día", PROGRAMS[0]["actualizado"])
@@ -441,7 +451,8 @@ class ProgramCacheTest(unittest.TestCase):
 
     def test_an_invalid_program_is_refused(self):
         cache, _ = _fresh_cache()
-        for bad in ({"programa": 5}, {"programa": "x" * 2_000_000}, {"actualizado": 5}, {"sigla": None}):
+        for bad in ({"programa": 5}, {"programa": "x" * 2_000_000}, {"actualizado": 5}, {"sigla": None},
+                    {"actualizado": "mañana"}, {"actualizado": "9999-99-99x"}):
             with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
                 cache.save_program(**{"sigla": "MAT1620", "programa": "x", "actualizado": "2026-12-22", **bad})
         self.assertIsNone(cache.program("MAT1620"))
@@ -784,7 +795,8 @@ class StaleWhileRevalidateTest(unittest.TestCase):
             result = mcp_server.obtener_programa("MAT1610")
         self.assertNotIn("no tiene programa", str(caught.exception))
         self.assertEqual((result["programa"], result["fuente"]), (PROGRAMS[0]["programa"], "caché local"))
-        self.assertIn("aviso", result)
+        self.assertNotIn("no respondió", result["aviso"])  # sí respondió, con una página sin programa
+        self.assertIn(PROGRAMS[0]["actualizado"], result["aviso"])
 
     def test_program_revalidates_a_cached_one_with_a_single_short_try(self):
         with mock.patch.object(mcp_server, "get_program", return_value="CURSO : CALCULO I v2") as get:

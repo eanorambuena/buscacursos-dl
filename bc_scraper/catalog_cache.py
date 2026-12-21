@@ -137,9 +137,13 @@ def _valid(r: Any) -> bool:
     return True
 
 
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def _valid_program(r: Any) -> bool:
     """Una línea del archivo de programas del usuario que se puede aplicar."""
-    return isinstance(r, dict) and all(_text(r.get(k)) for k in PROGRAM_FIELDS)
+    return (isinstance(r, dict) and all(_text(r.get(k)) for k in PROGRAM_FIELDS)
+            and _DATE.fullmatch(r["actualizado"]) is not None)
 
 
 def _seen(r: Dict[str, Any]) -> str:
@@ -280,10 +284,13 @@ class CatalogCache:
             directory.mkdir(parents=True, exist_ok=True)
             self._overlay = directory / "catalogo.jsonl"
             self._programs = directory / "programas.jsonl"
-            lines = self._read_overlay()
         except OSError as err:  # sin carpeta escribible: el caché vive solo en memoria
             log.warning("caché del catálogo solo en memoria: %s", err)
             self._overlay = self._programs = None
+        try:
+            lines = self._read_overlay()
+        except OSError as err:  # p. ej. una carpeta en su lugar: se usan los ramos del paquete
+            log.warning("no se pudieron leer los ramos guardados: %s", err)
         for line in lines:
             merged = self._merge(records.get(line["sigla"]), line)
             if merged is not None:
@@ -342,9 +349,9 @@ class CatalogCache:
         with self._lock:
             try:
                 lines = self._read_overlay()
-            except OSError as err:
+            except OSError as err:  # los programas se releen igual
                 log.warning("no se pudo releer el caché del catálogo: %s", err)
-                return
+                lines = []
             for line in lines:
                 merged = self._merge(self.get(line["sigla"]), line)
                 if merged is not None:

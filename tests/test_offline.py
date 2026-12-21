@@ -287,22 +287,19 @@ class DistributionTest(unittest.TestCase):
         self.assertEqual(listed, served)
 
     def test_the_repository_zip_fits_what_the_updater_downloads(self):
-        # La autoactualización baja el zip de todo el repositorio y lo corta pasado MAX_ZIP: si
-        # main creciera más, ninguna instalación podría actualizarse sola.
-        import io
-        import zipfile
-
+        # La autoactualización baja el zip del repositorio que arma GitHub (como `git archive`,
+        # sin lo marcado export-ignore) y lo corta pasado MAX_ZIP: si main creciera más, ninguna
+        # instalación podría actualizarse sola.
         from bc_scraper.updater import MAX_ZIP
 
-        listed = subprocess.run(["git", "ls-files", "-z"], cwd=self.ROOT, capture_output=True)
-        if listed.returncode:
+        try:
+            archive = subprocess.run(["git", "archive", "--format=zip", "HEAD"], cwd=self.ROOT,
+                                     capture_output=True)
+        except FileNotFoundError:
+            self.skipTest("git no está instalado")
+        if archive.returncode:
             self.skipTest("no es un checkout de git")
-        data = io.BytesIO()
-        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
-            for name in filter(None, listed.stdout.decode("utf-8").split("\0")):
-                if (self.ROOT / name).is_file():
-                    archive.write(self.ROOT / name, name)
-        self.assertLess(data.tell(), MAX_ZIP * 0.8)  # margen para que crezca un poco
+        self.assertLess(len(archive.stdout), MAX_ZIP * 0.8)  # margen para que crezca un poco
 
     def test_plugin_runs_from_github_archive_without_git(self):
         spec = self._json("plugins/buscacursos-uc/.mcp.json")["mcpServers"]["buscacursos"]

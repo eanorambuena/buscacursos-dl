@@ -62,7 +62,8 @@ def download(path: Path, todas: list, hilos: int) -> None:
                 break
             except Exception as err:  # la UC a veces corta: espera y reintenta
                 last = err
-                time.sleep(10 * (attempt + 1))
+                if attempt < 4:
+                    time.sleep(10 * (attempt + 1))
         else:
             print(f"FALLO {sigla}: {type(last).__name__} {last}", flush=True)
             with lock:
