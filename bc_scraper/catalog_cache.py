@@ -63,7 +63,7 @@ ANSWER_CHARS = 60_000
 # filas que devuelve tal cual (OP_ResultRow) no pasan por ese control.
 _MAX_TEXT = 10_000_000
 _MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las cuatro, 17
-# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 90 MB, casi todo
+# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 100 MB, casi todo
 # programas: cabe ordenarlos todos una vez). Junto con temp_store=MEMORY, un ORDER BY o GROUP BY
 # enorme se detiene en vez de llenar la memoria o escribir GB en archivos temporales. Vale para
 # todo el proceso, así que no lo pone cada caché.
@@ -72,7 +72,7 @@ _VALUE_TOO_BIG = ("Un valor de la consulta, o un registro intermedio que SQLite 
                   f"ordenar o quitar duplicados), pasaba del tope de SQLite ({_MAX_TEXT // 1_000_000} MB desde "
                   "Python 3.11) y se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero, con sus programas, "
-                    "ocupa unos 90 MB; revisa la consulta.")
+                    "ocupa unos 100 MB; revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
 

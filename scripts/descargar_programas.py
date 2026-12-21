@@ -1,6 +1,6 @@
 """Descarga de Catálogo UC el programa vigente de cada ramo de la foto del catálogo.
 
-    python scripts/descargar_programas.py CARPETA [--hilos 6] [--solo-vigentes]
+    python scripts/descargar_programas.py CARPETA [--hilos 12] [--solo-vigentes]
 
 Lee las siglas de bc_scraper/data/catalogo.jsonl.gz (todos los ramos, vigentes o no, salvo
 con --solo-vigentes) y agrega a CARPETA/programas.jsonl una línea {"sigla", "programa", "actualizado"}
@@ -9,7 +9,8 @@ cortar y volver a correr: sigue donde quedó. Con todo descargado:
 
     python scripts/build_catalog_seed.py --programas CARPETA/programas.jsonl
 
-Toma unas 3 horas con 6 hilos (unos 4 ramos por segundo, unos 43 mil ramos).
+Toma algo más de 1 hora con 12 hilos (unos 10 ramos por segundo, unos 43 mil ramos); más hilos
+cargan de más al servidor de la UC.
 """
 import argparse
 import datetime
@@ -88,7 +89,7 @@ def download(path: Path, todas: list, hilos: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("carpeta", type=Path)
-    parser.add_argument("--hilos", type=int, default=6)
+    parser.add_argument("--hilos", type=int, default=12)
     parser.add_argument("--solo-vigentes", action="store_true", help="omitir los ramos no vigentes")
     args = parser.parse_args()
     download(args.carpeta / "programas.jsonl", siglas(args.solo_vigentes), args.hilos)
