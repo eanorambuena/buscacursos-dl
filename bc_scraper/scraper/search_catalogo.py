@@ -32,6 +32,7 @@ class _CatalogoParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
         if tag in ("tr", "td"):
+            self.label = self.value = None
             if self.nested == 0:
                 self.text = ""
                 self.cols = []
@@ -44,8 +45,15 @@ class _CatalogoParser(HTMLParser):
         elif self.value is not None and tag == "br":
             self.value += "\n"
 
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
+        self.handle_starttag(tag, attrs)  # <BR/>: un salto, no dos (no pasa por handle_endtag)
+        if tag != "br":
+            self.handle_endtag(tag)
+
     def handle_endtag(self, tag: str):
-        if tag == "strong" and self.label is not None:
+        if tag == "br" and self.value is not None:  # </BR>: el navegador lo toma como <br>
+            self.value += "\n"
+        elif tag == "strong" and self.label is not None:
             self.last_label, self.label = self.label.strip(), None
         elif tag == "span" and self.value is not None:
             key = _DESCRIPTION_LABELS.get(self.last_label)
@@ -54,6 +62,8 @@ class _CatalogoParser(HTMLParser):
                                             .replace("\r", "\n").strip().split("\n"))
             self.value = None
         elif tag in ("tr", "td"):
+            # Un <strong> o <span> sin cerrar no se come las celdas siguientes.
+            self.label = self.value = None
             if self.nested == 2:
                 self.cols.append(self.text)
                 self.text = ""
