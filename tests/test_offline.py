@@ -229,10 +229,10 @@ class McpServerTest(unittest.TestCase):
 
     def test_program_is_plain_text(self):
         with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : X"):
-            self.assertEqual(mcp_server.obtener_programa("IIC2233"), "CURSO : X")
+            self.assertEqual(mcp_server.obtener_programa("IIC2233")["programa"], "CURSO : X")
         raw = '<p class="x">Aprueba con nota < 4,0 si a<b</p><br/>Fin'
         with mock.patch.object(mcp_server, "get_program", return_value=raw):
-            self.assertEqual(mcp_server.obtener_programa("IIC2233"), "Aprueba con nota < 4,0 si a<bFin")
+            self.assertEqual(mcp_server.obtener_programa("IIC2233")["programa"], "Aprueba con nota < 4,0 si a<bFin")
 
     def test_unknown_sigla_requirements_is_an_error(self):
         with mock.patch.object(mcp_server, "get_requirements", return_value=("No tiene",) * 4), \

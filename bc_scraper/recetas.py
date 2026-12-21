@@ -166,11 +166,14 @@ def run(name: Optional[str] = None, code: Optional[str] = None, args: Sequence[s
                     pass
 
 
-def cache_stamp() -> Optional[tuple]:
-    """Huella del archivo del caché, para saber si una receta lo modificó."""
-    try:
-        stat = (default_dir() / "catalogo.jsonl").stat()
-    except OSError:
-        return None
-    return (stat.st_mtime_ns, stat.st_size)
+def cache_stamp() -> tuple:
+    """Huella de los archivos del caché (ramos y programas), para saber si una receta los modificó."""
+    stamps: List[Optional[tuple]] = []
+    for name in ("catalogo.jsonl", "programas.jsonl"):
+        try:
+            stat = (default_dir() / name).stat()
+            stamps.append((stat.st_mtime_ns, stat.st_size))
+        except OSError:
+            stamps.append(None)
+    return tuple(stamps)
 

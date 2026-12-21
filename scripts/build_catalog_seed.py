@@ -1,6 +1,10 @@
 """Arma la foto inicial del catálogo que viaja en el paquete: bc_scraper/data/catalogo.jsonl.gz.
 
     python scripts/build_catalog_seed.py --descarga CARPETA [--out RUTA] [REQUISITOS.jsonl FECHA ...]
+    python scripts/build_catalog_seed.py --solo-programas CARPETA/programas.jsonl
+
+Con --programas o --solo-programas arma también (o solo) bc_scraper/data/programas.jsonl.gz con
+los programas de `scripts/descargar_programas.py` (solo los ramos que tienen uno).
 
 Lo normal es pasarle una descarga completa de hoy (`scripts/descargar_catalogo.py CARPETA`).
 Junta, por sigla, y lo que va después gana:
@@ -20,7 +24,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Dict, Iterator, Tuple
+from typing import Dict, Iterable, Iterator, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 _LINE = re.compile(r"^course\[([^\]]+)\]: (\{.*\})$")
@@ -54,14 +58,53 @@ def _requirements(record: dict, date: str) -> Dict[str, str]:
     return {**{new: record[old] for old, new in _REQ.items()}, "actualizado": date}
 
 
+def _write_gz(path: Path, records: Iterable[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # mtime=0: el mismo contenido da el mismo archivo, byte a byte.
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
+        for r in records:
+            gz.write((json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def build_programs(source: Path, out: Path) -> None:
+    programs: Dict[str, dict] = {}
+    cut = 0
+    with source.open(encoding="utf-8") as lines:
+        records = []
+        for line in lines:
+            try:
+                records.append(json.loads(line))
+            except ValueError:  # cortada al interrumpir la descarga (descargar_programas la vuelve a pedir)
+                cut += line.strip() != ""
+    if cut:
+        print(f"{source}: {cut} líneas cortadas, ignoradas")
+    for r in records:  # la última lectura de cada sigla gana
+        if r.get("programa"):
+            programs[r["sigla"]] = {k: r[k] for k in ("sigla", "programa", "actualizado")}
+        else:
+            programs.pop(r["sigla"], None)
+    _write_gz(out, (programs[s] for s in sorted(programs)))
+    dates = sorted({r["actualizado"] for r in programs.values()})
+    print(f"{out}: {len(programs)} programas, leídos entre {dates[0] if dates else '-'} y {dates[-1] if dates else '-'}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=ROOT / "bc_scraper" / "data" / "catalogo.jsonl.gz")
     parser.add_argument("--descarga", type=Path, help="carpeta de scripts/descargar_catalogo.py")
+    parser.add_argument("--programas", type=Path, help="programas.jsonl de scripts/descargar_programas.py")
+    parser.add_argument("--solo-programas", type=Path, help="como --programas, sin rehacer el catálogo")
+    parser.add_argument("--out-programas", type=Path,
+                        default=ROOT / "bc_scraper" / "data" / "programas.jsonl.gz")
     parser.add_argument("extra", nargs="*", help="pares ARCHIVO.jsonl FECHA")
     args = parser.parse_args()
     if len(args.extra) % 2:
         parser.error("los archivos extra van de a pares: ARCHIVO.jsonl FECHA")
+    if args.solo_programas:
+        build_programs(args.solo_programas, args.out_programas)
+        return
+    if args.programas:
+        build_programs(args.programas, args.out_programas)
 
     ramos: Dict[str, dict] = {}
     for sigla, c in _courses(ROOT / "siglascatalogo.stdout.txt"):
@@ -93,11 +136,7 @@ def main() -> None:
                 ramos[r["sigla"]].update(r)
         print(f"descarga: {len(today)} ramos hoy; {len(set(ramos) - today)} solo en datos anteriores")
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    # mtime=0: el mismo contenido da el mismo archivo, byte a byte.
-    with open(args.out, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
-        for sigla in sorted(ramos):
-            gz.write((json.dumps(ramos[sigla], ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
+    _write_gz(args.out, (ramos[sigla] for sigla in sorted(ramos)))
     dates: Dict[str, int] = {}
     for r in ramos.values():
         dates[r.get("actualizado", "sin requisitos")] = dates.get(r.get("actualizado", "sin requisitos"), 0) + 1

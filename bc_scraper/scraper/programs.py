@@ -1,5 +1,11 @@
+import re
 from html.parser import HTMLParser
+from typing import Optional
+
 from .request import get_text
+
+PROGRAM_MISSING = "Programa de curso no disponible"
+_HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
 
 
 class _ProgramParser(HTMLParser):
@@ -39,3 +45,11 @@ def get_program(cfg, initials):
     )
     text = get_text(cfg, query)
     return parser.process(text)
+
+
+def clean_program(html: str) -> Optional[str]:
+    """Texto del programa sin etiquetas; None si Catálogo UC no tiene programa para la sigla."""
+    program = _HTML_TAG.sub("", html).replace("\r\n", "\n").strip()
+    if not program or program.startswith(PROGRAM_MISSING):
+        return None
+    return program

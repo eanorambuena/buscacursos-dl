@@ -1,11 +1,13 @@
-"""Caché local de Catálogo UC (stale-while-revalidate): todos los ramos con sus requisitos.
+"""Caché local de Catálogo UC (stale-while-revalidate): todos los ramos con sus requisitos y programas.
 
-Parte de una foto que viene con el paquete (`data/catalogo.jsonl.gz`) y le superpone
+Parte de una foto que viene con el paquete (`data/catalogo.jsonl.gz`, y los programas en
+`data/programas.jsonl.gz`) y le superpone
 lo que el usuario ya actualizó (`catalogo.jsonl` en su carpeta de caché, una línea por
 ramo actualizado, con la fecha en que se leyó en `visto`). Una línea solo se aplica si
 no es más vieja que lo que ya hay: así una foto más nueva, de una versión posterior,
 le gana a lo que el usuario leyó antes. Cada ramo guarda la fecha en que se leyeron
 sus requisitos (`actualizado`), para que quien responda pueda decir de cuándo es el dato.
+Los programas van aparte, con su propia fecha y su propio archivo del usuario (`programas.jsonl`).
 
 No hace consultas a la red: eso lo hacen los casos de uso (`actions/refresh_catalogo.py`)
 y el servidor MCP, que llaman a `upsert` con lo que traen.
@@ -23,7 +25,7 @@ import threading
 import unicodedata
 from importlib import resources
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 log = logging.getLogger("scraper")
 
@@ -38,6 +40,7 @@ CREATE TABLE ramos (
 );
 CREATE TABLE requisitos (sigla TEXT, requiere TEXT, correquisito INTEGER);
 CREATE TABLE equivalencias (sigla TEXT, equivalente TEXT);
+CREATE TABLE programas (sigla TEXT PRIMARY KEY, programa TEXT, actualizado TEXT);
 CREATE INDEX requisitos_sigla ON requisitos (sigla);
 CREATE INDEX requisitos_requiere ON requisitos (requiere);
 CREATE INDEX equivalencias_sigla ON equivalencias (sigla);
@@ -46,6 +49,8 @@ CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 # Siglas dentro de un texto de requisitos, p. ej. "(MAT1610 y FIS1513(c)) o MAT1620".
 _SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
+_COMPACT_PROGRAMS = 2000  # lo mismo en el de programas (unos 5 mil caracteres por línea)
+PROGRAM_FIELDS = ("sigla", "programa", "actualizado")
 _QUERY_SECONDS = 5.0
 # Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las
 # recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos 45 mil
@@ -57,16 +62,17 @@ ANSWER_CHARS = 60_000
 # arma según el plan de la consulta (OP_MakeRecord: p. ej. al ordenar o quitar duplicados); las
 # filas que devuelve tal cual (OP_ResultRow) no pasan por ese control.
 _MAX_TEXT = 10_000_000
-_MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las tres, 14
-# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 10 MB). Junto
-# con temp_store=MEMORY, un ORDER BY o GROUP BY enorme se detiene en vez de llenar la memoria o
-# escribir GB en archivos temporales. Vale para todo el proceso, así que no lo pone cada caché.
-_MAX_HEAP_MB = 128
+_MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las cuatro, 17
+# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 90 MB, casi todo
+# programas: cabe ordenarlos todos una vez). Junto con temp_store=MEMORY, un ORDER BY o GROUP BY
+# enorme se detiene en vez de llenar la memoria o escribir GB en archivos temporales. Vale para
+# todo el proceso, así que no lo pone cada caché.
+_MAX_HEAP_MB = 256
 _VALUE_TOO_BIG = ("Un valor de la consulta, o un registro intermedio que SQLite armó para resolverla (p. ej. al "
                   f"ordenar o quitar duplicados), pasaba del tope de SQLite ({_MAX_TEXT // 1_000_000} MB desde "
                   "Python 3.11) y se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
-_TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero ocupa unos "
-                    "10 MB, revisa la consulta.")
+_TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero, con sus programas, "
+                    "ocupa unos 90 MB; revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
 
@@ -131,6 +137,11 @@ def _valid(r: Any) -> bool:
     return True
 
 
+def _valid_program(r: Any) -> bool:
+    """Una línea del archivo de programas del usuario que se puede aplicar."""
+    return isinstance(r, dict) and all(_text(r.get(k)) for k in PROGRAM_FIELDS)
+
+
 def _seen(r: Dict[str, Any]) -> str:
     """Fecha en que se leyó un registro (las líneas antiguas del overlay no traen `visto`)."""
     return r.get("visto") or r.get("actualizado") or ""
@@ -156,15 +167,65 @@ def sin_tildes(text: Optional[str]) -> Optional[str]:
     return "".join(c for c in unicodedata.normalize("NFD", str(text)) if not unicodedata.combining(c)).lower()
 
 
-def seed_records() -> Iterable[Dict[str, Any]]:
-    """Ramos de la foto incluida en el paquete (ninguno si no está)."""
-    seed = resources.files("bc_scraper") / "data" / "catalogo.jsonl.gz"
+def _packaged(name: str) -> Iterable[Dict[str, Any]]:
+    seed = resources.files("bc_scraper") / "data" / name
     if not seed.is_file():
         log.warning("sin foto inicial del catálogo (%s)", seed)
         return
     with seed.open("rb") as raw, gzip.open(raw, "rt", encoding="utf-8") as lines:
         for line in lines:
             yield json.loads(line)
+
+
+def seed_records() -> Iterable[Dict[str, Any]]:
+    """Ramos de la foto incluida en el paquete (ninguno si no está)."""
+    return _packaged("catalogo.jsonl.gz")
+
+
+def seed_programs() -> Iterable[Dict[str, Any]]:
+    """Programas de la foto incluida en el paquete: {sigla, programa, actualizado}."""
+    return _packaged("programas.jsonl.gz")
+
+
+def _read_jsonl(path: Optional[Path], valid: Callable[[Any], bool]) -> List[Dict[str, Any]]:
+    """Las líneas válidas de un archivo del usuario (ninguna si no existe)."""
+    if not path or not path.exists():
+        return []
+    lines = []
+    # errors="replace": una línea cortada a medio carácter no corta la lectura.
+    with path.open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except (ValueError, RecursionError):  # cortada por un cierre a medias, o rara
+                continue
+            if valid(r):
+                lines.append(r)
+    return lines
+
+
+def _append(path: Path, records: List[Dict[str, Any]]) -> None:
+    with path.open("ab+") as f:
+        # Si la última línea quedó cortada (sin salto), lo nuevo no se pega a ella.
+        if f.seek(0, os.SEEK_END) and (f.seek(-1, os.SEEK_END), f.read(1))[1] != b"\n":
+            f.write(b"\n")
+        f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records).encode("utf-8"))
+
+
+def _rewrite(path: Path, records: Iterable[Dict[str, Any]]) -> None:
+    """Reemplaza un archivo del usuario de una vez (si falla, queda el anterior)."""
+    tmp = path.with_name(f".{path.stem}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="\n") as f:
+            for r in records:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    except OSError as err:  # otro proceso lo tiene abierto (Windows) o no hay permiso: otra vez será
+        log.warning("no se pudo compactar %s: %s", path.name, err)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def _raw_size(value: Any) -> int:
@@ -190,7 +251,10 @@ def _json_value(value: Any) -> Any:
 
 
 class CatalogCache:
-    def __init__(self, directory: Optional[Path] = None, seed: Optional[Iterable[Dict[str, Any]]] = None):
+    def __init__(self, directory: Optional[Path] = None, seed: Optional[Iterable[Dict[str, Any]]] = None,
+                 programas: Optional[Iterable[Dict[str, Any]]] = None):
+        """`seed` y `programas` reemplazan las fotos del paquete; con `seed` y sin `programas`,
+        se parte sin programas (así una prueba con pocos ramos no carga los del paquete)."""
         self._lock = threading.RLock()
         self._db = sqlite3.connect(":memory:", check_same_thread=False)
         self._db.executescript(SCHEMA)
@@ -205,7 +269,9 @@ class CatalogCache:
             self._db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
             self._db.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, _MAX_COLUMNS)
         self._overlay: Optional[Path] = None
+        self._programs: Optional[Path] = None
         self._seen: Dict[str, str] = {}  # siglas que vienen del overlay y cuándo se leyeron
+        self._program_seen: set = set()  # siglas cuyo programa viene del archivo del usuario
 
         records: Dict[str, Dict[str, Any]] = {r["sigla"]: r for r in (seed_records() if seed is None else seed)}
         lines: List[Dict[str, Any]] = []
@@ -213,10 +279,11 @@ class CatalogCache:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             self._overlay = directory / "catalogo.jsonl"
+            self._programs = directory / "programas.jsonl"
             lines = self._read_overlay()
         except OSError as err:  # sin carpeta escribible: el caché vive solo en memoria
             log.warning("caché del catálogo solo en memoria: %s", err)
-            self._overlay = None
+            self._overlay = self._programs = None
         for line in lines:
             merged = self._merge(records.get(line["sigla"]), line)
             if merged is not None:
@@ -224,9 +291,16 @@ class CatalogCache:
 
         for r in records.values():
             self._insert(r, fresh=True)
+        if programas is None:
+            programas = seed_programs() if seed is None else ()
+        self._db.executemany("INSERT OR REPLACE INTO programas VALUES (?, ?, ?)",
+                             ([p[k] for k in PROGRAM_FIELDS] for p in programas))
+        program_lines = self._read_programs()
         self._db.commit()
         if self._overlay and len(lines) > len(self._seen) + _COMPACT_EVERY:
             self._compact()
+        if self._programs and len(program_lines) > len(self._program_seen) + _COMPACT_PROGRAMS:
+            _rewrite(self._programs, filter(None, (self.program(s) for s in sorted(self._program_seen))))
 
     def __del__(self) -> None:
         # Desde Python 3.11 la conexión queda en un ciclo (su caché de sentencias la envuelve)
@@ -238,18 +312,17 @@ class CatalogCache:
     # --- overlay ---------------------------------------------------------------------
 
     def _read_overlay(self) -> List[Dict[str, Any]]:
-        if not self._overlay or not self._overlay.exists():
-            return []
-        lines = []
-        # errors="replace": una línea cortada a medio carácter no corta la lectura.
-        with self._overlay.open(encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except (ValueError, RecursionError):  # cortada por un cierre a medias, o rara
-                    continue
-                if _valid(r):
-                    lines.append(r)
+        return _read_jsonl(self._overlay, _valid)
+
+    def _read_programs(self) -> List[Dict[str, Any]]:
+        """Aplica los programas que el usuario ya leyó, salvo los más viejos que los guardados."""
+        lines = _read_jsonl(self._programs, _valid_program)
+        for line in lines:
+            current = self.program(line["sigla"])
+            if current is None or line["actualizado"] >= current["actualizado"]:
+                self._db.execute("INSERT OR REPLACE INTO programas VALUES (?, ?, ?)",
+                                 [line[k] for k in PROGRAM_FIELDS])
+                self._program_seen.add(line["sigla"])
         return lines
 
     def _merge(self, current: Optional[Dict[str, Any]], line: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -272,6 +345,10 @@ class CatalogCache:
                 merged = self._merge(self.get(line["sigla"]), line)
                 if merged is not None:
                     self._insert(merged)
+            try:
+                self._read_programs()
+            except OSError as err:
+                log.warning("no se pudo releer los programas del caché: %s", err)
             self._db.commit()
 
     # --- escritura -------------------------------------------------------------------
@@ -296,15 +373,30 @@ class CatalogCache:
             self._db.commit()
             if changed and self._overlay:
                 try:
-                    with self._overlay.open("ab+") as f:
-                        # Si la última línea quedó cortada (sin salto), lo nuevo no se pega a ella.
-                        if f.seek(0, os.SEEK_END) and (f.seek(-1, os.SEEK_END), f.read(1))[1] != b"\n":
-                            f.write(b"\n")
-                        lines = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in changed)
-                        f.write(lines.encode("utf-8"))
+                    _append(self._overlay, changed)
                 except OSError as err:
                     log.warning("no se pudo guardar el caché del catálogo: %s", err)
         return modified
+
+    def save_program(self, sigla: str, programa: str, actualizado: Optional[str] = None) -> bool:
+        """Guarda el programa de un ramo leído en `actualizado` (hoy, si no se indica). Devuelve
+        si había algo nuevo (otro texto u otra fecha) que guardar."""
+        record = {"sigla": sigla, "programa": programa, "actualizado": actualizado or _today()}
+        if not _valid_program(record):
+            raise ValueError(f"programa inválido para {sigla}")
+        with self._lock:
+            if self.program(sigla) == record:
+                return False
+            self._db.execute("INSERT OR REPLACE INTO programas VALUES (?, ?, ?)",
+                             [record[k] for k in PROGRAM_FIELDS])
+            self._db.commit()
+            self._program_seen.add(sigla)
+            if self._programs:
+                try:
+                    _append(self._programs, [record])
+                except OSError as err:
+                    log.warning("no se pudo guardar el programa en el caché: %s", err)
+        return True
 
     def _insert(self, r: Dict[str, Any], fresh: bool = False) -> None:
         """Guarda un ramo y sus filas de requisitos y equivalencias (`fresh`: no las tenía)."""
@@ -322,21 +414,12 @@ class CatalogCache:
 
     def _compact(self) -> None:
         """Reescribe el overlay con una línea por ramo que vino de él (no con toda la foto)."""
-        tmp = self._overlay.with_name(f".catalogo.{os.getpid()}.tmp")
-        try:
-            with self._lock, tmp.open("w", encoding="utf-8", newline="\n") as f:
-                for sigla, seen in sorted(self._seen.items()):
-                    r = self.get(sigla)
-                    if r:
-                        f.write(json.dumps({**{k: v for k, v in r.items() if v is not None}, "visto": seen},
-                                           ensure_ascii=False) + "\n")
-            os.replace(tmp, self._overlay)
-        except OSError as err:  # otro proceso lo tiene abierto (Windows) o no hay permiso: otra vez será
-            log.warning("no se pudo compactar el caché del catálogo: %s", err)
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        if self._overlay is None:
+            return
+        with self._lock:
+            records = [{**{k: v for k, v in r.items() if v is not None}, "visto": seen}
+                       for sigla, seen in sorted(self._seen.items()) for r in [self.get(sigla)] if r]
+            _rewrite(self._overlay, records)
 
     # --- lectura ---------------------------------------------------------------------
 
@@ -344,6 +427,12 @@ class CatalogCache:
         with self._lock:
             row = self._db.execute("SELECT * FROM ramos WHERE sigla = ?", (sigla,)).fetchone()
         return dict(zip(FIELDS, row)) if row else None
+
+    def program(self, sigla: str) -> Optional[Dict[str, Any]]:
+        """{sigla, programa, actualizado} guardado para el ramo, o None."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM programas WHERE sigla = ?", (sigla,)).fetchone()
+        return dict(zip(PROGRAM_FIELDS, row)) if row else None
 
     def siglas(self, prefijo: str = "") -> List[str]:
         with self._lock:
@@ -360,7 +449,10 @@ class CatalogCache:
         with self._lock:
             total, oldest, newest = self._db.execute(
                 "SELECT count(*), min(actualizado), max(actualizado) FROM ramos").fetchone()
-        return {"ramos": total, "requisitos_mas_antiguos": oldest, "requisitos_mas_recientes": newest}
+            programs, p_oldest, p_newest = self._db.execute(
+                "SELECT count(*), min(actualizado), max(actualizado) FROM programas").fetchone()
+        return {"ramos": total, "requisitos_mas_antiguos": oldest, "requisitos_mas_recientes": newest,
+                "programas": programs, "programas_mas_antiguos": p_oldest, "programas_mas_recientes": p_newest}
 
     def query(self, sql: str, max_rows: int, params: Iterable[Any] = (),
               max_chars: Optional[int] = None) -> Dict[str, Any]:

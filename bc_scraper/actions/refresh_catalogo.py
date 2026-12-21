@@ -102,6 +102,7 @@ class Refresh:
         return self
 
     def _one(self, sigla: str) -> None:
+        err_sigla: Optional[str] = None
         try:
             record = requirements(self.cfg, sigla)
             if self.cache.get(sigla) is None and all(record[k] == "No tiene" for k in _TEXTS):
@@ -110,8 +111,6 @@ class Refresh:
         except Exception as err:  # una sigla que falla no detiene al resto
             log.warning("no se pudo actualizar %s: %s", sigla, err)
             changed, err_sigla = [], sigla
-        else:
-            err_sigla = None
         with self._lock:
             self.hechos += 1
             self.cambiados += changed

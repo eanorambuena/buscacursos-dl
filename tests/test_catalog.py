@@ -25,7 +25,7 @@ _CACHE = Path(tempfile.mkdtemp(prefix="bc-test-"))
 atexit.register(shutil.rmtree, _CACHE, True)
 os.environ["BC_CACHE_DIR"] = str(_CACHE)
 
-from bc_scraper import __version__, mcp_server, recetas, updater  # noqa: E402
+from bc_scraper import __version__, catalog_cache, mcp_server, recetas, updater  # noqa: E402
 from bc_scraper.catalog_cache import ANSWER_CHARS as _MAX_CHARS, CatalogCache  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
@@ -46,9 +46,16 @@ SEED = [
 ]
 
 
+PROGRAMS = [
+    {"sigla": "MAT1610", "programa": "CURSO : CALCULO I\nI. DESCRIPCION\nLimites y derivadas.",
+     "actualizado": "2026-12-21"},
+]
+
+
 def _fresh_cache(directory=None):
     directory = Path(tempfile.mkdtemp(dir=_CACHE)) if directory is None else directory
-    return CatalogCache(directory=directory, seed=[dict(r) for r in SEED]), directory
+    return CatalogCache(directory=directory, seed=[dict(r) for r in SEED],
+                        programas=[dict(p) for p in PROGRAMS]), directory
 
 
 class CatalogCacheTest(unittest.TestCase):
@@ -259,7 +266,7 @@ class CatalogCacheTest(unittest.TestCase):
         cache, _ = _fresh_cache()
         self.assertEqual(cache._db.execute("PRAGMA temp_store").fetchone(), (2,))
         limit = cache._db.execute("PRAGMA hard_heap_limit").fetchone()[0]  # vale para todo el proceso
-        self.assertTrue(0 < limit <= 128_000_000, limit)
+        self.assertTrue(0 < limit <= catalog_cache._MAX_HEAP_MB * 1_000_000, limit)
         before = cache.query("SELECT * FROM ramos ORDER BY sigla", 1000)
         start = time.monotonic()
         answer = cache.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 60) "
@@ -358,6 +365,98 @@ class CatalogCacheTest(unittest.TestCase):
         cache.reload()
         self.assertEqual(cache.get("MAT1620")["requisitos"], "MAT1107")
         self.assertEqual(cache.get("EYP1016")["requisitos"], "MAT1610")
+
+
+class ProgramCacheTest(unittest.TestCase):
+    def test_programs_are_queryable_and_read_only(self):
+        cache, _ = _fresh_cache()
+        rows = cache.query("SELECT p.sigla, r.nombre FROM programas p JOIN ramos r USING (sigla) "
+                           "WHERE p.programa LIKE '%derivadas%'", 10)["filas"]
+        self.assertEqual(rows, [["MAT1610", "Calculo I"]])
+        for sql in ("DELETE FROM programas", "UPDATE programas SET programa = 'x'"):
+            with self.subTest(sql=sql), self.assertRaises(Exception):
+                cache.query(sql, 10)
+        self.assertEqual(cache.program("MAT1610"), PROGRAMS[0])
+        self.assertIsNone(cache.program("MAT1620"))
+        self.assertEqual(cache.stats()["programas"], 1)
+
+    def test_a_saved_program_survives_a_restart(self):
+        cache, directory = _fresh_cache()
+        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))
+        self.assertFalse(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))  # nada nuevo
+        again, _ = _fresh_cache(directory)
+        self.assertEqual(again.program("MAT1620"),
+                         {"sigla": "MAT1620", "programa": "CURSO : CALCULO II", "actualizado": "2026-12-22"})
+        self.assertEqual((directory / "programas.jsonl").read_text(encoding="utf-8").count("\n"), 1)
+
+    def test_a_newer_seed_program_beats_an_older_saved_one(self):
+        cache, directory = _fresh_cache()
+        cache.save_program("MAT1610", "viejo", "2026-10-01")  # antes que la foto (2026-12-21)
+        for compact in (False, True):
+            with self.subTest(compact=compact), \
+                    mock.patch("bc_scraper.catalog_cache._COMPACT_PROGRAMS", -1 if compact else 10 ** 9):
+                again, _ = _fresh_cache(directory)
+                self.assertEqual(again.program("MAT1610")["programa"], PROGRAMS[0]["programa"])
+        again.save_program("MAT1610", "nuevo", "2026-12-25")
+        self.assertEqual(_fresh_cache(directory)[0].program("MAT1610")["programa"], "nuevo")
+
+    def test_compaction_keeps_one_line_per_program(self):
+        cache, directory = _fresh_cache()
+        for day in range(22, 28):
+            cache.save_program("MAT1620", f"version {day}", f"2026-12-{day}")
+        with mock.patch("bc_scraper.catalog_cache._COMPACT_PROGRAMS", 0):
+            again, _ = _fresh_cache(directory)
+        self.assertEqual(again.program("MAT1620")["programa"], "version 27")
+        lines = (directory / "programas.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([json.loads(line)["programa"] for line in lines], ["version 27"])
+
+    def test_badly_typed_program_lines_are_ignored(self):
+        cache, directory = _fresh_cache()
+        with (directory / "programas.jsonl").open("a", encoding="utf-8") as f:
+            for bad in ({"sigla": "MAT1620", "programa": 5, "actualizado": "2026-12-22"},
+                        {"sigla": "MAT1620", "programa": "x"}, {"sigla": 5, "programa": "x", "actualizado": "x"},
+                        {"sigla": "MAT1620", "programa": "x" * 2_000_000, "actualizado": "2026-12-22"},
+                        [1, 2]):
+                f.write(json.dumps(bad) + "\n")
+            f.write('{"sigla": "MAT1620", "programa": "cort')  # cortada sin salto de línea
+        cache.save_program("EYP1016", "ok", "2026-12-22")
+        again, _ = _fresh_cache(directory)
+        self.assertIsNone(again.program("MAT1620"))
+        self.assertEqual(again.program("EYP1016")["programa"], "ok")
+
+    def test_reload_picks_up_a_program_saved_by_another_process(self):
+        cache, directory = _fresh_cache()
+        other, _ = _fresh_cache(directory)  # p. ej. una receta
+        other.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22")
+        cache.reload()
+        self.assertEqual(cache.program("MAT1620")["programa"], "CURSO : CALCULO II")
+
+    def test_the_server_memory_cap_fits_the_whole_catalog_with_its_programs(self):
+        # En otro proceso: el tope vale para todo el proceso y solo se puede bajar.
+        probe = textwrap.dedent('''
+            import sys, tempfile
+            from bc_scraper.catalog_cache import CatalogCache, limit_sqlite_memory
+            limit_sqlite_memory()
+            cache = CatalogCache(directory=__import__("pathlib").Path(tempfile.mkdtemp(dir=sys.argv[1])))
+            answer = cache.query("SELECT sigla, length(programa) FROM programas ORDER BY programa DESC", 5)
+            print(len(answer["filas"]), answer.get("aviso"))
+        ''')
+        done = subprocess.run([sys.executable, "-c", probe, str(_CACHE)], capture_output=True, text=True,
+                              timeout=120, cwd=ROOT)
+        self.assertEqual(done.stdout.split(), ["5", "None"], done.stderr)
+
+    def test_a_seed_given_by_hand_leaves_out_the_packaged_programs(self):
+        directory = Path(tempfile.mkdtemp(dir=_CACHE))
+        self.assertEqual(CatalogCache(directory=directory, seed=[dict(r) for r in SEED]).stats()["programas"], 0)
+
+    def test_the_package_brings_the_programs_of_the_catalog(self):
+        cache = CatalogCache(directory=Path(tempfile.mkdtemp(dir=_CACHE)))
+        self.assertGreater(cache.stats()["programas"], 10000)
+        self.assertIn("PROGRAMACION AVANZADA", cache.program("IIC2233")["programa"])
+        vigentes_sin = cache.query("SELECT COUNT(*) FROM ramos WHERE vigente = 1 AND sigla NOT IN "
+                                   "(SELECT sigla FROM programas)", 1)["filas"][0][0]
+        self.assertLess(vigentes_sin, 23000 // 2)  # la mayoría de los vigentes tiene programa
+        self.assertNotIn("\r", cache.program("IIC2233")["programa"])
 
 
 class StaleWhileRevalidateTest(unittest.TestCase):
@@ -639,6 +738,46 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         tools = {t.name: t for t in asyncio.run(mcp_server.server.list_tools())}
         for name in ("ejecutar_receta", "guardar_receta"):
             self.assertTrue(tools[name].annotations.destructive_hint, name)
+
+    def test_program_read_live_is_saved_in_the_cache(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="<b>CURSO</b> : CALCULO II\r\nX") as get:
+            result = mcp_server.obtener_programa("mat1620")
+        self.assertIs(get.call_args.args[0], mcp_server._CATALOG)  # sin copia guardada: con reintento
+        self.assertEqual((result["programa"], result["fuente"]), ("CURSO : CALCULO II\nX", "Catálogo UC (en vivo)"))
+        self.assertEqual(self.cache.program("MAT1620")["programa"], "CURSO : CALCULO II\nX")
+
+    def test_program_revalidates_a_cached_one_with_a_single_short_try(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="CURSO : CALCULO I v2") as get:
+            result = mcp_server.obtener_programa("MAT1610")
+        self.assertIs(get.call_args.args[0], mcp_server._REVALIDATE)
+        self.assertEqual(result["programa"], "CURSO : CALCULO I v2")
+        self.assertEqual(self.cache.program("MAT1610")["programa"], "CURSO : CALCULO I v2")
+
+    def test_program_falls_back_to_the_cache_with_its_date(self):
+        def down(cfg, sigla):
+            raise ConnectionError("caído")
+
+        with mock.patch.object(mcp_server, "get_program", down):
+            result = mcp_server.obtener_programa("MAT1610")
+            with self.assertRaises(ToolError):  # sin copia guardada
+                mcp_server.obtener_programa("MAT1620")
+        self.assertEqual((result["programa"], result["fuente"], result["actualizado"]),
+                         (PROGRAMS[0]["programa"], "caché local", "2026-12-21"))
+        self.assertIn("2026-12-21", result["aviso"])
+
+    def test_program_missing_today_keeps_the_saved_one_with_a_warning(self):
+        with mock.patch.object(mcp_server, "get_program", return_value="Programa de curso no disponible"):
+            result = mcp_server.obtener_programa("MAT1610")
+            with self.assertRaises(ToolError):
+                mcp_server.obtener_programa("MAT1620")
+        self.assertEqual((result["programa"], result["fuente"]), (PROGRAMS[0]["programa"], "caché local"))
+        self.assertIn("no devolvió", result["aviso"])
+        self.assertEqual(self.cache.program("MAT1610"), PROGRAMS[0])
+
+    def test_sql_tool_searches_inside_the_programs(self):
+        result = mcp_server.consultar_catalogo("SELECT sigla FROM programas WHERE programa LIKE '%derivadas%'")
+        self.assertEqual(result["filas"], [["MAT1610"]])
+        self.assertEqual(result["datos"]["programas"], 1)
 
     def test_revalidation_reads_catalogo_again(self):
         # Sin `disable-cache`, la segunda lectura salía de la caché en memoria de request.py.
@@ -1029,7 +1168,7 @@ class RecetasTest(unittest.TestCase):
             from bc_scraper.catalog_cache import CatalogCache
             from bc_scraper.scraper.search_catalogo import catalogo_search
             from bc_scraper.scraper.requirements import get_requirements
-            from bc_scraper.scraper.programs import get_program
+            from bc_scraper.scraper.programs import clean_program, get_program
             from bc_scraper.scraper.search import bc_search, bc_periods
             from bc_scraper.actions.collect import build_section
             from bc_scraper.scraper.banner import banner_quota
@@ -1260,6 +1399,15 @@ class RecetasTest(unittest.TestCase):
         expected.update(par="permitido", fspath_open="permitido", escapes="ninguno", ctypes="False")
         self.assertEqual(verdicts, expected)
         self.assertEqual(os.listdir(protected), [])
+
+    def test_a_recipe_can_save_a_program_and_the_server_sees_it(self):
+        server_cache = CatalogCache(directory=_CACHE, seed=[dict(r) for r in SEED], programas=[])
+        code = ("from bc_scraper.catalog_cache import CatalogCache\n"
+                "print(CatalogCache(seed=[], programas=[]).save_program('ZZZ7777', 'programa de receta'))\n")
+        with mock.patch.object(mcp_server, "_cache_instance", server_cache):
+            result = mcp_server.ejecutar_receta(codigo=code, segundos=60)
+        self.assertEqual((result["codigo_salida"], result["salida"].strip()), (0, "True"), result)
+        self.assertEqual(server_cache.program("ZZZ7777")["programa"], "programa de receta")
 
     def test_an_uncaught_error_shows_the_recipe_lines(self):
         out = recetas.run(code="def paso():\n    raise ValueError('falla aquí')\n\npaso()\n")

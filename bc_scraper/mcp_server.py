@@ -31,7 +31,7 @@ from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
 from .catalog_cache import ANSWER_CHARS, CatalogCache, limit_sqlite_memory, sin_tildes, too_slow
 from .scraper.banner import banner_quota
-from .scraper.programs import get_program
+from .scraper.programs import clean_program, get_program
 from .scraper.request import BotChallengeError
 from .scraper.requirements import get_requirements
 from .scraper.search import bc_periods, bc_search
@@ -58,8 +58,6 @@ _MAX_RESULTS = 200
 _SIGLA = re.compile(r"[A-Z0-9]{1,10}")
 _NRC = re.compile(r"\d{1,6}")
 _PERIODO = re.compile(r"\d{4}-[1-3]")
-_PROGRAM_MISSING = "Programa de curso no disponible"
-_HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
 # Hasta cuántos ramos se revalidan dentro de la misma llamada (~10 s); más, en segundo plano.
 _SYNC_REFRESH = 40
 
@@ -77,12 +75,13 @@ server = MCPServer(
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
         "módulo 3 (l, m, w, j, v, s). "
-        "Hay un caché local con todos los ramos del Catálogo y sus requisitos: para preguntas "
-        "sobre muchos ramos (p. ej. qué ramos piden MAT1610, ramos de 10 créditos de una escuela) "
+        "Hay un caché local con todos los ramos del Catálogo, sus requisitos y sus programas: para "
+        "preguntas sobre muchos ramos (p. ej. qué ramos piden MAT1610, ramos de 10 créditos de una "
+        "escuela, qué programas mencionan aprendizaje automático) "
         "usa `consultar_catalogo`, que responde al instante desde el caché, y dile al usuario de "
         "qué fecha son esos datos. Ofrece `actualizar_catalogo` solo si el usuario quiere datos "
-        "más recientes, diciéndole cuánto tardará. Para un ramo puntual, `obtener_requisitos` ya "
-        "consulta el Catálogo en vivo y actualiza el caché. "
+        "más recientes, diciéndole cuánto tardará. Para un ramo puntual, `obtener_requisitos` y "
+        "`obtener_programa` ya consultan el Catálogo en vivo y actualizan el caché. "
         "Si ninguna herramienta responde la pregunta, escribe una receta: un script Python que use "
         "buscacursos-dl (ver `ejecutar_receta`); revisa antes `listar_recetas` por si ya existe una."
     ),
@@ -336,6 +335,13 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
       SELECT r.sigla, r.nombre, r.requisitos FROM requisitos q JOIN ramos r USING (sigla)
       WHERE q.requiere = 'MAT1610' AND r.vigente = 1
     - equivalencias(sigla, equivalente): una fila por sigla equivalente.
+    - programas(sigla, programa, actualizado): el programa de cada ramo que lo tiene en
+      Catálogo UC (unos 5 mil caracteres cada uno), en texto plano, con la fecha en que se
+      leyó. Catálogo UC escribe '?' en vez de ñ y de cada letra con tilde (salvo en los
+      títulos): busca con LIKE poniendo '_' en su lugar (p. ej. programa LIKE '%dise_o%'), no
+      con sin_tildes, que no arregla los '?' y sobre todos los programas tarda segundos. Pide
+      pedazos con substr() o instr(), no el programa entero de muchos ramos: para uno,
+      `obtener_programa`.
 
     Si hay más de `limite` filas (máximo 200) o las filas pasan de 60 mil caracteres en
     JSON, se corta y `truncado` es true (con un `aviso` si fue por tamaño): agrega
@@ -349,7 +355,7 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
         raise ToolError(f"No se pudo ejecutar la consulta ({detail}); intenta de nuevo.") from err
     except Exception as err:  # SQL inválido, escritura o consulta muy lenta
         raise ToolError(too_slow(err) or f"Consulta rechazada ({type(err).__name__}: {err}). Solo se aceptan "
-                        "SELECT sobre ramos, requisitos y equivalencias, de menos de 5 s.") from err
+                        "SELECT sobre ramos, requisitos, equivalencias y programas, de menos de 5 s.") from err
     return {**result, "datos": _cache_info()}
 
 
@@ -367,7 +373,8 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
     para un prefijo, la primera llamada solo estima cuánto tardará: díselo al usuario y, si acepta, vuelve a
     llamar con `confirmar=true`; corre en segundo plano y su avance aparece en `datos`
     de `consultar_catalogo` o llamando a esta herramienta sin argumentos.
-    Úsala solo si el usuario pide datos más recientes que los del caché.
+    Úsala solo si el usuario pide datos más recientes que los del caché. No relee los
+    programas: `obtener_programa` revalida el de cada ramo que se consulta.
     """
     global _refresh_job
     siglas = [_code(s, "siglas", _SIGLA, "IIC2233") for s in (siglas or []) if s.strip()]
@@ -413,14 +420,16 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   que cortan la consulta con un `aviso` o hacen que la función que armaría el valor devuelva NULL, como
   printf; leer cada fila pide el GIL, así que con otro hilo de la receta ocupado una consulta de muchas
   filas puede pasar del plazo). Crea la caché una vez
-  (cache = CatalogCache(), unos 0,4 s) y úsala para todo; para muchos ramos, una consulta con IN o
-  JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo), .upsert([registros]), .stats();
-  mismas tablas.
+  (cache = CatalogCache(), cerca de 1 s: trae también los programas) y úsala para todo; para muchos
+  ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo),
+  .upsert([registros]), .program(sigla) -> {sigla, programa, actualizado} o None,
+  .save_program(sigla, texto), .stats(); mismas tablas (programas incluida).
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,
   restricciones, equivalencias) = get_requirements(cfg, sigla).
-- from bc_scraper.scraper.programs import get_program: HTML del programa = get_program(cfg, sigla).
+- from bc_scraper.scraper.programs import get_program, clean_program: texto del programa (None si
+  Catálogo UC no tiene) = clean_program(get_program(cfg, sigla)).
 - from bc_scraper.scraper.search import bc_search, bc_periods: bc_periods(cfg) -> periodos;
   bc_search(cfg, sigla_o_prefijo, periodo, nrc=False) -> secciones [{nrc, initials, section, name,
   teachers, campus, credits, total_quota, available_quota, school, format, schedule, ...}];
@@ -519,14 +528,36 @@ def actualizar_extension() -> Dict[str, Any]:
 
 
 @server.tool(title="Obtener programa", annotations=_READ_ONLY)
-def obtener_programa(sigla: str) -> str:
+def obtener_programa(sigla: str) -> Dict[str, Any]:
     """Programa oficial del ramo (descripción, resultados de aprendizaje, contenidos,
-    evaluación y bibliografía) en texto plano, según Catálogo UC."""
+    evaluación y bibliografía) en texto plano, leído en vivo de Catálogo UC (y guardado en el caché).
+
+    Si Catálogo UC no responde, o hoy no lo devuelve, entrega el guardado en el caché con su
+    fecha (`actualizado`) y un `aviso`. Catálogo UC escribe '?' en vez de ñ y de cada letra
+    con tilde (salvo en los títulos). Para buscar entre todos los programas usa `consultar_catalogo`.
+    """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
-    program = _HTML_TAG.sub("", _scrape(get_program, _CATALOG, sigla)).strip()
-    if not program or program.startswith(_PROGRAM_MISSING):
-        raise ToolError(f"Catálogo UC no tiene programa para {sigla}; verifica la sigla con `buscar_en_catalogo`.")
-    return program
+    cached = _cache().program(sigla)
+    try:
+        # Con una copia guardada, quien pregunta no espera reintentos: un intento corto.
+        program = clean_program(_scrape(get_program, _REVALIDATE if cached else _CATALOG, sigla))
+    except ToolError as err:
+        if not cached:
+            raise
+        return {**cached, "fuente": "caché local",
+                "aviso": f"Catálogo UC no respondió; este programa es del {cached['actualizado']}. {err}"}
+    if program is None:
+        if not cached:
+            raise ToolError(f"Catálogo UC no tiene programa para {sigla}; verifica la sigla con `buscar_en_catalogo`.")
+        return {**cached, "fuente": "caché local",
+                "aviso": f"Catálogo UC no devolvió programa para {sigla} hoy; este es el guardado del "
+                         f"{cached['actualizado']}."}
+    fresh = {"sigla": sigla, "programa": program, "actualizado": refresh_catalogo.today()}
+    try:
+        _cache().save_program(**fresh)
+    except ValueError as err:  # más largo de lo que el caché guarda: se entrega igual
+        log.warning("%s", err)
+    return {**fresh, "fuente": "Catálogo UC (en vivo)"}
 
 
 @server.tool(title="Obtener vacantes por escuela", annotations=_READ_ONLY)

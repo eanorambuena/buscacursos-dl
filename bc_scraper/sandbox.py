@@ -912,8 +912,8 @@ def main() -> None:
     # (al correrlas por nombre, el usuario aprueba el nombre). Las salidas van a la actual.
     recipes = Path(script).resolve().parent
     install(write_roots=[os.getcwd(), tempfile.gettempdir()],
-            # el caché del catálogo: la carpeta (solo para crearla: contiene codigo/) y su archivo
-            write_files=[cache, cache / "catalogo.jsonl"],
+            # el caché del catálogo: la carpeta (solo para crearla: contiene codigo/) y sus archivos
+            write_files=[cache, cache / "catalogo.jsonl", cache / "programas.jsonl"],
             private=[Path.home(), cache, *proc],
             protected=[cache / "codigo", package_dir, recipes],  # código que corre sin aprobar su texto
             read_roots=[recipes, package_dir, sys.prefix, sys.base_prefix, sys.exec_prefix,
