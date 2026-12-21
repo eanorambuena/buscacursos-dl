@@ -20,6 +20,12 @@ FILES = ("manifest.json", "server.py", ".python-version")
 _VERSION = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.M)
 
 
+def project_dependencies() -> list:
+    import tomllib
+
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+
+
 def main() -> None:
     import tomllib  # Python 3.11+ (solo para armar el paquete, no en runtime)
 

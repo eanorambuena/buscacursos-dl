@@ -24,7 +24,7 @@ Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para d
 
 Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" lo instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
 
-- **Claude Desktop (chat normal), sin instalar nada más**: descarga `buscacursos-uc.mcpb` desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/) (rama `gh-pages`) y ábrelo con doble clic (o arrástralo a Configuración → Extensiones). Claude Desktop descarga Python y las dependencias por su cuenta (probado en Claude Desktop para Windows).
+- **Claude Desktop (chat normal), sin instalar nada más**: descarga la extensión de tu sistema (`buscacursos-uc-windows.mcpb`, `-macos` o `-linux`) desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/) (rama `gh-pages`) y ábrela con doble clic (o arrástrala a Configuración → Extensiones). Trae su propio Python y todas las dependencias, así que no descarga nada al instalarse; se arma con `scripts/build_mcpb_standalone.py`. La versión liviana `buscacursos-uc.mcpb` (`scripts/build_mcpb.py`) deja que Claude Desktop descargue Python y las dependencias en la primera consulta.
 - **Claude Code o Cowork, como plugin** (requiere [uv](https://docs.astral.sh/uv/getting-started/installation/); en Windows `winget install --id=astral-sh.uv -e`):
 
   ```

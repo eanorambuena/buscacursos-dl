@@ -89,6 +89,29 @@ jobs:
           UV_PYTHON_INSTALL_DIR: ${{ runner.temp }}/limpio-mcpb/python
         run: scripts/mcp-smoke.sh uv run --directory "$RUNNER_TEMP/buscacursos-uc" server.py
 
+      - name: Armar la extensión autocontenida (Python incluido)
+        run: |
+          case "$RUNNER_OS" in Windows) target=windows ;; macOS) target=macos ;; *) target=linux ;; esac
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+          uv run --python 3.12 python scripts/build_mcpb_standalone.py "$target"
+          uv run --no-project --python 3.12 python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "build/buscacursos-uc-$target.mcpb" "$RUNNER_TEMP/autocontenida"
+
+      - name: Extensión autocontenida (sin uv ni Python en el PATH)
+        run: |
+          dir="$RUNNER_TEMP/autocontenida"
+          export PATH="$(dirname "$(command -v bash)"):/usr/bin:/bin"
+          if [ "$TARGET" = windows ]; then
+            scripts/mcp-smoke.sh "$dir/python/python.exe" -s "$dir/server.py"
+          else
+            scripts/mcp-smoke.sh /bin/sh "$dir/run.sh"
+          fi
+
+      - name: Publicar la extensión autocontenida como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: buscacursos-uc-${{ env.TARGET }}.mcpb
+          path: build/buscacursos-uc-${{ env.TARGET }}.mcpb
+
       - name: Publicar la extensión como artefacto
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
