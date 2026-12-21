@@ -106,6 +106,15 @@ jobs:
             scripts/mcp-smoke.sh /bin/sh "$dir/run.sh"
           fi
 
+      - name: Diagnóstico de la extensión autocontenida
+        if: failure()
+        run: |
+          dir="$RUNNER_TEMP/autocontenida"
+          ls "$dir" "$dir"/python*/lib/python3.12/site-packages 2>&1 | head -60 || true
+          for py in "$dir"/python*/bin/python3.12 "$dir/python/python.exe"; do
+            [ -e "$py" ] && { chmod +x "$py" 2>/dev/null; "$py" -s -c "import sys; print(sys.prefix); print(sys.path)"; }
+          done
+
       - name: Publicar la extensión autocontenida como artefacto
         uses: actions/upload-artifact@v4
         with:
