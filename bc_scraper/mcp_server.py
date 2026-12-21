@@ -423,8 +423,9 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   filas puede pasar del plazo). Crea la caché una vez
   (cache = CatalogCache(), cerca de 1 s: trae también los programas) y úsala para todo; para muchos
   ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo),
-  .upsert([registros]), .program(sigla) -> {sigla, programa, actualizado} o None,
-  .save_program(sigla, texto), .stats(); mismas tablas (programas incluida).
+  .upsert([registros]) (ValueError si uno es inválido, p. ej. con `actualizado` que no es AAAA-MM-DD
+  pasada), .program(sigla) -> {sigla, programa, actualizado} o None, .save_program(sigla, texto),
+  .stats(); mismas tablas (programas incluida).
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
   -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,

@@ -381,8 +381,14 @@ class CatalogCache:
     def upsert(self, records: Iterable[Dict[str, Any]]) -> List[str]:
         """Guarda ramos (completos o parciales: solo se cambian los campos presentes).
 
-        Devuelve las siglas cuyo contenido cambió (sin contar la fecha `actualizado`).
+        Devuelve las siglas cuyo contenido cambió (sin contar la fecha `actualizado`). Lanza
+        ValueError, sin guardar nada, si un registro no se podría volver a leer al reiniciar
+        (ver _valid), p. ej. con una fecha que no es AAAA-MM-DD pasada.
         """
+        records = list(records)
+        for r in records:
+            if not _valid(r):
+                raise ValueError(f"registro inválido para el catálogo: {str(r)[:200]}")
         with self._lock:
             changed, modified = [], []
             today = _today()
@@ -444,7 +450,7 @@ class CatalogCache:
         if self._overlay is None:
             return
         with self._lock:
-            records = [{**{k: v for k, v in r.items() if v is not None}, "visto": seen}
+            records = [{**{k: v for k, v in r.items() if v is not None}, **({"visto": seen} if seen else {})}
                        for sigla, seen in sorted(self._seen.items()) for r in [self.get(sigla)] if r]
             _rewrite(self._overlay, records)
 

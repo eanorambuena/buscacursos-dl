@@ -302,6 +302,28 @@ class CatalogCacheTest(unittest.TestCase):
         self.assertEqual((distinct["filas"], distinct["truncado"]), ([], True))
         self.assertIn("registro intermedio", distinct["aviso"])
 
+    def test_upsert_refuses_a_record_that_would_be_lost_on_restart(self):
+        # Una receta puede llamar upsert: lo que _valid descartaría al reiniciar se rechaza ya,
+        # sin aplicar nada del lote.
+        cache, directory = _fresh_cache()
+        for bad in ({"sigla": "MAT1000", "actualizado": "2026-12-20T10:00:00"},
+                    {"sigla": "MAT1000", "actualizado": "2099-01-01"},
+                    {"sigla": "MAT1000", "nombre": 5}, {"nombre": "sin sigla"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                cache.upsert([{"sigla": "MAT1001", "nombre": "bien"}, bad])
+            self.assertIsNone(cache.get("MAT1001"))
+        self.assertIsNone(_fresh_cache(directory)[0].get("MAT1001"))
+
+    def test_compaction_keeps_an_overlay_line_without_dates(self):
+        # Una línea sin `visto` ni `actualizado` (versiones antiguas, una receta) es válida;
+        # compactar no debe reescribirla con `visto: ""`, que ya no lo es.
+        _, directory = _fresh_cache()
+        (directory / "catalogo.jsonl").write_text(
+            json.dumps({"sigla": "ZZZ9999", "nombre": "Sin fecha"}) + "\n", encoding="utf-8")
+        with mock.patch("bc_scraper.catalog_cache._COMPACT_EVERY", -1):
+            self.assertEqual(_fresh_cache(directory)[0].get("ZZZ9999")["nombre"], "Sin fecha")
+        self.assertEqual(_fresh_cache(directory)[0].get("ZZZ9999")["nombre"], "Sin fecha")
+
     def test_a_newer_seed_beats_older_user_data(self):
         # El usuario leyó MAT1620 en octubre; la versión siguiente trae una foto de diciembre.
         _, directory = _fresh_cache()
