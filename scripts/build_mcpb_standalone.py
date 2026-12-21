@@ -59,7 +59,7 @@ def _install_python(key: str, dest: Path) -> None:
                        env={**os.environ, "UV_PYTHON_INSTALL_DIR": str(cache)}, check=True)
     src = next(p for p in cache.glob(f"cpython-{PYTHON}-*") if p.is_dir() and not p.is_symlink())
     shutil.copytree(src, dest, symlinks=True)
-    lib = dest / "Lib" if (dest / "Lib").is_dir() else dest / "lib" / "python3.12"
+    lib = _stdlib(dest)
     for name in _TRIM:
         shutil.rmtree(lib / name, ignore_errors=True)
     for name in ("include", "share", "tcl"):
@@ -78,10 +78,16 @@ def _install_python(key: str, dest: Path) -> None:
     (lib / "EXTERNALLY-MANAGED").unlink(missing_ok=True)
 
 
+def _stdlib(python_dir: Path) -> Path:
+    # Se distingue por python.exe y no por si existe "Lib": en macOS el disco no distingue
+    # mayúsculas, "Lib" calza con "lib" y las dependencias iban a parar fuera del sys.path.
+    if (python_dir / "python.exe").is_file():
+        return python_dir / "Lib"
+    return python_dir / "lib" / "python3.12"
+
+
 def _site_packages(python_dir: Path) -> Path:
-    if (python_dir / "Lib").is_dir():
-        return python_dir / "Lib" / "site-packages"
-    return python_dir / "lib" / "python3.12" / "site-packages"
+    return _stdlib(python_dir) / "site-packages"
 
 
 def build(target: str, requirements: Path) -> Path:
@@ -97,6 +103,8 @@ def build(target: str, requirements: Path) -> Path:
         if subprocess.run([*common, "--no-deps", "-r", str(requirements)]).returncode:
             print(f"{target}/{folder}: el uv.lock no tiene wheels para {wheels}; se resuelve de nuevo")
             subprocess.run([*common, *build_mcpb.project_dependencies()], check=True)
+        if not (_site_packages(out / folder) / "mcp").is_dir():
+            sys.exit(f"{target}/{folder}: las dependencias no quedaron en {_site_packages(out / folder)}")
 
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     config = manifest["server"]["mcp_config"]
