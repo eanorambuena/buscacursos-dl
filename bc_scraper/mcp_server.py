@@ -272,7 +272,10 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
                 "ramos": [dict(zip(cached["columnas"], r)) for r in cached["filas"]],
                 "fuente": "caché local", "datos": _cache_info(), "aviso": aviso}
     _cache().upsert(refresh_catalogo.metadata(c) for c in found)
-    return {"total": len(found), "truncado": len(found) > limite, "ramos": found[:limite]}
+    # La descripción y el nombre en inglés quedan en el caché: con hasta 200 ramos alargarían
+    # mucho la respuesta (obtener_requisitos los da para un ramo).
+    ramos = [{k: v for k, v in c.items() if k not in ("english_name", "description")} for c in found[:limite]]
+    return {"total": len(found), "truncado": len(found) > limite, "ramos": ramos}
 
 
 def _cache_failure(err: BaseException) -> str:
@@ -283,6 +286,11 @@ def _cache_failure(err: BaseException) -> str:
     return f"{type(err).__name__}: {err}." if str(err) else f"{type(err).__name__}."
 
 
+def _about(cached: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Nombre en inglés y descripción guardados del ramo (solo los que hay)."""
+    return {k: cached[k] for k in ("nombre_ingles", "descripcion") if cached and cached.get(k) is not None}
+
+
 @server.tool(title="Obtener requisitos", annotations=_READ_ONLY)
 def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     """Prerrequisitos, relación entre requisitos y restricciones, restricciones y
@@ -291,7 +299,8 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     En `requisitos`, '(c)' indica correquisito y 'o' / 'y' combinan alternativas.
     Si Catálogo UC no responde, devuelve lo guardado en el caché con su fecha
     (`actualizado`) y un `aviso`. Si el dato cambió respecto del caché, `antes` trae
-    lo que había. Para saber qué ramos piden un ramo usa `consultar_catalogo`.
+    lo que había. También trae el nombre en inglés y la descripción del ramo guardados en el
+    caché. Para saber qué ramos piden un ramo usa `consultar_catalogo`.
     """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
     cached = _cache().get(sigla)
@@ -301,7 +310,7 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     except ToolError as err:
         if not cached or not cached.get("actualizado"):
             raise
-        return {"sigla": sigla, "nombre": cached.get("nombre"), **{k: cached[k] for k in keys},
+        return {"sigla": sigla, "nombre": cached.get("nombre"), **_about(cached), **{k: cached[k] for k in keys},
                 "actualizado": cached["actualizado"], "fuente": "caché local",
                 "aviso": f"Catálogo UC no respondió; este dato es del {cached['actualizado']}. {err}"}
     if {req, conn, restr, equiv} == {"No tiene"} and not cached and not _exists_in_catalog(sigla):
@@ -309,7 +318,7 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     fresh = {"sigla": sigla, "requisitos": req, "relacion": conn, "restricciones": restr,
              "equivalencias": equiv, "actualizado": refresh_catalogo.today()}
     _cache().upsert([fresh])
-    result: Dict[str, Any] = {"sigla": sigla, "nombre": (cached or {}).get("nombre"),
+    result: Dict[str, Any] = {"sigla": sigla, "nombre": (cached or {}).get("nombre"), **_about(cached),
                               **{k: fresh[k] for k in keys}, "actualizado": fresh["actualizado"],
                               "fuente": "Catálogo UC (en vivo)"}
     if cached and cached.get("actualizado") and any(cached[k] != fresh[k] for k in keys):
@@ -325,10 +334,12 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
 
     Tablas:
     - ramos(sigla, nombre, creditos, escuela, nivel, vigente, requisitos, relacion,
-      restricciones, equivalencias, actualizado). `vigente` es 1/0; los textos sin
-      requisitos dicen 'No tiene'; `actualizado` es la fecha (AAAA-MM-DD) en que se
-      leyeron los requisitos de ese ramo. Los nombres suelen venir sin tildes: compara
-      con sin_tildes(nombre) LIKE '%' || sin_tildes('programación') || '%'.
+      restricciones, equivalencias, actualizado, nombre_ingles, descripcion). `vigente` es
+      1/0; los textos sin requisitos dicen 'No tiene'; `actualizado` es la fecha
+      (AAAA-MM-DD) en que se leyeron los requisitos de ese ramo; `descripcion` es la
+      descripción breve de Catálogo UC (NULL si no tiene; el detalle está en `programas`).
+      Los nombres suelen venir sin tildes: compara con
+      sin_tildes(nombre) LIKE '%' || sin_tildes('programación') || '%'.
     - requisitos(sigla, requiere, correquisito): una fila por sigla mencionada en los
       requisitos de `sigla` (correquisito = 1 si lleva '(c)'). Sirve para la pregunta
       inversa, p. ej. qué ramos vigentes piden MAT1610:
@@ -423,11 +434,13 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   filas puede pasar del plazo). Crea la caché una vez
   (cache = CatalogCache(), cerca de 1 s: trae también los programas) y úsala para todo; para muchos
   ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo),
-  .upsert([registros]) (ValueError si uno es inválido, p. ej. con `actualizado` que no es AAAA-MM-DD
-  pasada), .program(sigla) -> {sigla, programa, actualizado} o None, .save_program(sigla, texto),
-  .stats(); mismas tablas (programas incluida).
+  .upsert([registros]) (ValueError, sin guardar nada del lote, si uno es inválido, p. ej. con
+  `actualizado` que no es una fecha AAAA-MM-DD de mañana o antes), .program(sigla) ->
+  {sigla, programa, actualizado} o None, .save_program(sigla, texto), .stats(); mismas tablas
+  (programas incluida).
 - from bc_scraper.scraper.search_catalogo import catalogo_search: catalogo_search(cfg, sigla, nombre)
-  -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente')}] (máx. 1000).
+  -> [{initials, name, credits, school, level, relevance ('Vigente'/'No Vigente'), english_name?,
+  description?}] (máx. 1000).
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,
   restricciones, equivalencias) = get_requirements(cfg, sigla).
 - from bc_scraper.scraper.programs import get_program, clean_program: texto del programa (None si

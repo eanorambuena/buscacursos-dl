@@ -148,7 +148,7 @@ class CatalogCacheTest(unittest.TestCase):
         with self.assertRaises(sqlite3.OperationalError):
             cache.query("SELECT " + ", ".join(["1"] * 65), 1)
         self.assertEqual(len(cache.query("SELECT * FROM ramos JOIN requisitos USING (sigla) "
-                                         "JOIN equivalencias USING (sigla)", 1)["columnas"]), 14)
+                                         "JOIN equivalencias USING (sigla)", 1)["columnas"]), 16)
 
     def test_a_query_that_runs_too_long_is_stopped_on_time(self):
         cache, _ = _fresh_cache()
@@ -313,6 +313,13 @@ class CatalogCacheTest(unittest.TestCase):
                 cache.upsert([{"sigla": "MAT1001", "nombre": "bien"}, bad])
             self.assertIsNone(cache.get("MAT1001"))
         self.assertIsNone(_fresh_cache(directory)[0].get("MAT1001"))
+        # Un generador (así lo llama buscar_en_catalogo) se valida y se guarda entero; `visto`
+        # no se guarda (upsert pone hoy), así que uno raro no hace fallar el lote.
+        # (Devuelve [] porque MAT1001 es nuevo: solo cuentan los que ya estaban y cambiaron.)
+        changed = cache.upsert(r for r in [{"sigla": "MAT1001", "nombre": "bien", "visto": "2099-01-01"}])
+        self.assertEqual(changed, [])
+        self.assertEqual(cache.get("MAT1001")["nombre"], "bien")
+        self.assertEqual(_fresh_cache(directory)[0].get("MAT1001")["nombre"], "bien")
 
     def test_compaction_keeps_an_overlay_line_without_dates(self):
         # Una línea sin `visto` ni `actualizado` (versiones antiguas, una receta) es válida;
@@ -548,6 +555,79 @@ class ProgramCacheTest(unittest.TestCase):
         self.assertLess(vigentes_sin, 23000 // 2)  # la mayoría de los vigentes tiene programa
         with_cr = cache.query("SELECT COUNT(*) FROM programas WHERE instr(programa, char(13))", 1)["filas"]
         self.assertEqual(with_cr, [[0]])
+
+
+_CATALOGO_LIST = """<table class="tablesorter"><thead><tr><th>ESCUELA</th><th>SIGLA</th></tr></thead><tbody>
+<tr>
+\t\t<td>Ingenieria</td>
+\t\t<td>IIC2233</td><td>Programacion Avanzada</td>
+\t\t<td style="text-align:center;">PR</td>
+\t\t<td style="text-align:center;">10</td>
+\t\t<td>Vigente</td>
+\t\t<td style="text-align:center;"><p><a href="#mycontent_0"><img src="x.png"></a></p>
+\t\t\t<div style="display:none;"><div id="mycontent_0"><div class="componentheading"><h1>Descripci&oacute;n</h1></div><table class="tablesorter tablesorter-blue"><tr class="ui-widget-content even"><td><strong>Nombre en ingl&eacute;s:</strong> </td><td>&nbsp;&nbsp;<span>ADVANCED COMPUTER PROGRAMMING</span></td></tr><tr class="ui-state-default odd"><td><strong>Descripci&oacute;n:</strong> </td><td>&nbsp;&nbsp;<span>Este curso enseña tecnicas\r\npara programar.<BR>Segunda linea.<BR></span></td></tr></table></div> </div></div></td>
+\t\t<td style="text-align:center;"><a href="index.php?view=requisitos&sigla=IIC2233">r</a></td>
+\t\t<td style="text-align:center;"><a href="index.php?view=programa&sigla=IIC2233">p</a></td>
+\t\t<td ><a href="index.php?view=buscador&sigla=IIC2233">Buscador Cursos</a></td></tr>
+<tr>
+\t\t<td>Matematicas</td>
+\t\t<td>MAT1610</td><td>Calculo I</td>
+\t\t<td style="text-align:center;">PR</td>
+\t\t<td style="text-align:center;">10</td>
+\t\t<td>No Vigente</td>
+\t\t<td style="text-align:center;"><div style="display:none;"><div id="mycontent_1"><table><tr><td><strong>Nombre en ingl&eacute;s:</strong> </td><td><span>CALCULUS I</span></td></tr></table></div></div></td>
+\t\t<td>r</td><td>p</td><td>b</td></tr>
+</tbody></table>"""
+
+
+class CatalogoDescriptionTest(unittest.TestCase):
+    """Catálogo UC trae, en la lista de ramos, el nombre en inglés y la descripción de cada uno."""
+
+    def test_the_list_parser_reads_the_english_name_and_description(self):
+        from bc_scraper.scraper import search_catalogo
+        with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_LIST + " " * 1000):
+            found = search_catalogo.catalogo_search({}, "X")
+        self.assertEqual([c["initials"] for c in found], ["IIC2233", "MAT1610"])
+        self.assertEqual(found[0]["english_name"], "ADVANCED COMPUTER PROGRAMMING")
+        self.assertEqual(found[0]["description"], "Este curso enseña tecnicas\npara programar.\nSegunda linea.")
+        self.assertEqual((found[0]["school"], found[0]["credits"], found[0]["relevance"]), ("Ingenieria", 10, "Vigente"))
+        self.assertEqual(found[1]["english_name"], "CALCULUS I")
+        self.assertNotIn("description", found[1])  # Catálogo UC no la tiene: no se inventa una vacía
+        self.assertEqual(found[1]["relevance"], "No Vigente")
+
+    def test_metadata_and_cache_keep_them(self):
+        from bc_scraper.actions import refresh_catalogo
+        from bc_scraper.scraper import search_catalogo
+        with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_LIST + " " * 1000):
+            found = search_catalogo.catalogo_search({}, "X")
+        records = [refresh_catalogo.metadata(c) for c in found]
+        self.assertEqual(records[0]["nombre_ingles"], "ADVANCED COMPUTER PROGRAMMING")
+        self.assertNotIn("descripcion", records[1])  # no borra una que ya estuviera en el caché
+        cache, directory = _fresh_cache()
+        cache.upsert([{"sigla": "MAT1610", "descripcion": "Limites y derivadas."}])
+        cache.upsert(records)
+        again, _ = _fresh_cache(directory)
+        self.assertEqual(again.get("MAT1610")["descripcion"], "Limites y derivadas.")
+        self.assertEqual(again.get("MAT1610")["nombre_ingles"], "CALCULUS I")
+        rows = again.query("SELECT sigla, nombre_ingles, descripcion FROM ramos WHERE descripcion LIKE '%tecnicas%'", 5)
+        self.assertEqual(rows["filas"], [["IIC2233", "ADVANCED COMPUTER PROGRAMMING",
+                                          "Este curso enseña tecnicas\npara programar.\nSegunda linea."]])
+
+    def test_obtener_requisitos_includes_them_and_buscar_en_catalogo_stays_short(self):
+        from bc_scraper.scraper import search_catalogo
+        cache, _ = _fresh_cache()
+        with mock.patch.object(mcp_server, "_cache_instance", cache):
+            with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_LIST + " " * 1000), \
+                    mock.patch.object(mcp_server, "catalogo_search", search_catalogo.catalogo_search):
+                ramos = mcp_server.buscar_en_catalogo(sigla="IIC2233")["ramos"]
+            # La descripción puede ser larga: la búsqueda (hasta 200 ramos) no la trae; queda en el caché.
+            self.assertNotIn("description", ramos[0])
+            self.assertEqual(cache.get("IIC2233")["nombre_ingles"], "ADVANCED COMPUTER PROGRAMMING")
+            live = ("No tiene", "No tiene", "No tiene", "No tiene")
+            with mock.patch.object(mcp_server, "get_requirements", return_value=live):
+                result = mcp_server.obtener_requisitos("IIC2233")
+        self.assertEqual(result["nombre_ingles"], "ADVANCED COMPUTER PROGRAMMING")
+        self.assertTrue(result["descripcion"].startswith("Este curso"))
 
 
 class StaleWhileRevalidateTest(unittest.TestCase):

@@ -24,10 +24,13 @@ def today() -> str:
 
 
 def metadata(course: Dict[str, Any]) -> Dict[str, Any]:
-    """Un resultado de `catalogo_search` en el formato del caché."""
+    """Un resultado de `catalogo_search` en el formato del caché (sin `nombre_ingles` ni
+    `descripcion` si Catálogo UC no los trae: así no borra los que ya estén guardados)."""
+    extra = {new: course[old] for old, new in (("english_name", "nombre_ingles"), ("description", "descripcion"))
+             if old in course}
     return {"sigla": course["initials"], "nombre": course["name"], "creditos": course["credits"],
             "escuela": course["school"], "nivel": course.get("level"),
-            "vigente": int(course["relevance"] == "Vigente")}
+            "vigente": int(course["relevance"] == "Vigente"), **extra}
 
 
 def requirements(cfg: dict, sigla: str) -> Dict[str, Any]:

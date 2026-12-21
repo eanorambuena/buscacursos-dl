@@ -30,13 +30,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 log = logging.getLogger("scraper")
 
 FIELDS = ("sigla", "nombre", "creditos", "escuela", "nivel", "vigente",
-          "requisitos", "relacion", "restricciones", "equivalencias", "actualizado")
+          "requisitos", "relacion", "restricciones", "equivalencias", "actualizado",
+          "nombre_ingles", "descripcion")
 _INT_FIELDS = ("creditos", "vigente")
 SCHEMA = """
 CREATE TABLE ramos (
     sigla TEXT PRIMARY KEY, nombre TEXT, creditos INTEGER, escuela TEXT, nivel TEXT,
     vigente INTEGER, requisitos TEXT, relacion TEXT, restricciones TEXT,
-    equivalencias TEXT, actualizado TEXT
+    equivalencias TEXT, actualizado TEXT, nombre_ingles TEXT, descripcion TEXT
 );
 CREATE TABLE requisitos (sigla TEXT, requiere TEXT, correquisito INTEGER);
 CREATE TABLE equivalencias (sigla TEXT, equivalente TEXT);
@@ -382,12 +383,14 @@ class CatalogCache:
         """Guarda ramos (completos o parciales: solo se cambian los campos presentes).
 
         Devuelve las siglas cuyo contenido cambió (sin contar la fecha `actualizado`). Lanza
-        ValueError, sin guardar nada, si un registro no se podría volver a leer al reiniciar
-        (ver _valid), p. ej. con una fecha que no es AAAA-MM-DD pasada.
+        ValueError, sin guardar nada del lote, si en un registro lo que se guardaría (los campos
+        de FIELDS) no se podría volver a leer al reiniciar (ver _valid), p. ej. con un
+        `actualizado` que no es una fecha AAAA-MM-DD de mañana o antes. El `visto` que traiga se
+        ignora: upsert pone hoy.
         """
-        records = list(records)
-        for r in records:
-            if not _valid(r):
+        records = list(records)  # se recorre dos veces (puede ser un generador)
+        for r in records:  # se guarda lo de FIELDS (`visto` lo pone upsert: hoy)
+            if not isinstance(r, dict) or not _valid({k: v for k, v in r.items() if k in FIELDS}):
                 raise ValueError(f"registro inválido para el catálogo: {str(r)[:200]}")
         with self._lock:
             changed, modified = [], []

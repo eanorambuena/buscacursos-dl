@@ -6,6 +6,9 @@ from typing import List, Dict, Tuple, Union, Optional
 
 log = logging.getLogger("scraper")
 
+# Celda «Descripción» de la lista: una tabla oculta con <strong>etiqueta:</strong> y <span>valor</span>.
+_DESCRIPTION_LABELS = {"Nombre en inglés:": "english_name", "Descripción:": "description"}
+
 
 class _CatalogoParser(HTMLParser):
     first: bool
@@ -13,6 +16,7 @@ class _CatalogoParser(HTMLParser):
     text: str
     cols: List[str]
     courses: List[Dict[str, Union[str, bool, int]]]
+    extra: Dict[str, str]
 
     def __init__(self):
         super().__init__()
@@ -21,16 +25,35 @@ class _CatalogoParser(HTMLParser):
         self.text = ""
         self.cols = []
         self.courses = []
+        self.extra = {}
+        self.label: Optional[str] = None  # texto del <strong> que se está leyendo
+        self.value: Optional[str] = None  # texto del <span> que se está leyendo
+        self.last_label = ""
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
         if tag in ("tr", "td"):
             if self.nested == 0:
                 self.text = ""
                 self.cols = []
+                self.extra = {}
             self.nested += 1
+        elif self.nested > 2 and tag == "strong":
+            self.label = ""
+        elif self.nested > 2 and tag == "span":
+            self.value = ""
+        elif self.value is not None and tag == "br":
+            self.value += "\n"
 
     def handle_endtag(self, tag: str):
-        if tag in ("tr", "td"):
+        if tag == "strong" and self.label is not None:
+            self.last_label, self.label = self.label.strip(), None
+        elif tag == "span" and self.value is not None:
+            key = _DESCRIPTION_LABELS.get(self.last_label)
+            if key:
+                self.extra[key] = "\n".join(line.strip() for line in self.value.replace("\r\n", "\n")
+                                            .replace("\r", "\n").strip().split("\n"))
+            self.value = None
+        elif tag in ("tr", "td"):
             if self.nested == 2:
                 self.cols.append(self.text)
                 self.text = ""
@@ -42,7 +65,11 @@ class _CatalogoParser(HTMLParser):
             self.nested -= 1
 
     def handle_data(self, data: str):
-        if self.nested == 2:
+        if self.label is not None:
+            self.label += data
+        elif self.value is not None:
+            self.value += data
+        elif self.nested == 2:
             data = data.strip()
             self.text += data
 
@@ -54,6 +81,7 @@ class _CatalogoParser(HTMLParser):
             "level": self.cols[3],
             "credits": int(self.cols[4]),
             "relevance": self.cols[5],
+            **self.extra,
         }
 
         self.courses.append(course)
