@@ -424,6 +424,28 @@ class ProgramCacheTest(unittest.TestCase):
         self.assertIsNone(again.program("MAT1620"))
         self.assertEqual(again.program("EYP1016")["programa"], "ok")
 
+    def test_an_unreadable_programs_file_does_not_break_the_cache(self):
+        directory = Path(tempfile.mkdtemp(dir=_CACHE))
+        (directory / "programas.jsonl").mkdir()  # p. ej. una receta dejó una carpeta en su lugar
+        cache, _ = _fresh_cache(directory)
+        self.assertEqual(cache.program("MAT1610"), PROGRAMS[0])
+        cache.reload()
+        self.assertFalse(cache.save_program("MAT1610", PROGRAMS[0]["programa"], PROGRAMS[0]["actualizado"]))
+        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))  # sigue en memoria
+        self.assertEqual(cache.program("MAT1620")["programa"], "CURSO : CALCULO II")
+
+    def test_a_program_saved_the_day_of_the_seed_beats_the_seed(self):
+        cache, directory = _fresh_cache()
+        cache.save_program("MAT1610", "leído el mismo día", PROGRAMS[0]["actualizado"])
+        self.assertEqual(_fresh_cache(directory)[0].program("MAT1610")["programa"], "leído el mismo día")
+
+    def test_an_invalid_program_is_refused(self):
+        cache, _ = _fresh_cache()
+        for bad in ({"programa": 5}, {"programa": "x" * 2_000_000}, {"actualizado": 5}, {"sigla": None}):
+            with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
+                cache.save_program(**{"sigla": "MAT1620", "programa": "x", "actualizado": "2026-12-22", **bad})
+        self.assertIsNone(cache.program("MAT1620"))
+
     def test_reload_picks_up_a_program_saved_by_another_process(self):
         cache, directory = _fresh_cache()
         other, _ = _fresh_cache(directory)  # p. ej. una receta
@@ -456,7 +478,8 @@ class ProgramCacheTest(unittest.TestCase):
         vigentes_sin = cache.query("SELECT COUNT(*) FROM ramos WHERE vigente = 1 AND sigla NOT IN "
                                    "(SELECT sigla FROM programas)", 1)["filas"][0][0]
         self.assertLess(vigentes_sin, 23000 // 2)  # la mayoría de los vigentes tiene programa
-        self.assertNotIn("\r", cache.program("IIC2233")["programa"])
+        with_cr = cache.query("SELECT COUNT(*) FROM programas WHERE instr(programa, char(13))", 1)["filas"]
+        self.assertEqual(with_cr, [[0]])
 
 
 class StaleWhileRevalidateTest(unittest.TestCase):
@@ -745,6 +768,23 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         self.assertIs(get.call_args.args[0], mcp_server._CATALOG)  # sin copia guardada: con reintento
         self.assertEqual((result["programa"], result["fuente"]), ("CURSO : CALCULO II\nX", "Catálogo UC (en vivo)"))
         self.assertEqual(self.cache.program("MAT1620")["programa"], "CURSO : CALCULO II\nX")
+
+    def test_a_program_too_long_for_the_cache_is_still_returned(self):
+        huge = "x" * 2_000_000
+        with mock.patch.object(mcp_server, "get_program", return_value=huge):
+            result = mcp_server.obtener_programa("MAT1620")
+        self.assertEqual((len(result["programa"]), result["fuente"]), (len(huge), "Catálogo UC (en vivo)"))
+        self.assertIsNone(self.cache.program("MAT1620"))
+
+    def test_a_page_without_a_program_is_an_error_not_a_missing_program(self):
+        # Una página de error (403, 429) no trae el <pre> del programa ni dice que no lo hay.
+        with mock.patch.object(mcp_server, "get_program", return_value=""):
+            with self.assertRaises(ToolError) as caught:
+                mcp_server.obtener_programa("MAT1620")
+            result = mcp_server.obtener_programa("MAT1610")
+        self.assertNotIn("no tiene programa", str(caught.exception))
+        self.assertEqual((result["programa"], result["fuente"]), (PROGRAMS[0]["programa"], "caché local"))
+        self.assertIn("aviso", result)
 
     def test_program_revalidates_a_cached_one_with_a_single_short_try(self):
         with mock.patch.object(mcp_server, "get_program", return_value="CURSO : CALCULO I v2") as get:
@@ -1402,9 +1442,16 @@ class RecetasTest(unittest.TestCase):
 
     def test_a_recipe_can_save_a_program_and_the_server_sees_it(self):
         server_cache = CatalogCache(directory=_CACHE, seed=[dict(r) for r in SEED], programas=[])
-        code = ("from bc_scraper.catalog_cache import CatalogCache\n"
+        code = ("import tempfile\n"
+                "from bc_scraper.catalog_cache import CatalogCache, default_dir\n"
+                "assert not default_dir().is_relative_to(tempfile.gettempdir())\n"
                 "print(CatalogCache(seed=[], programas=[]).save_program('ZZZ7777', 'programa de receta'))\n")
-        with mock.patch.object(mcp_server, "_cache_instance", server_cache):
+        # La receta escribe el caché del usuario, que en una instalación real no está bajo la
+        # temporal (donde ya puede escribir): otra temporal para que lo pruebe de verdad.
+        other_tmp = tempfile.mkdtemp(prefix="bc-tmp-")
+        self.addCleanup(shutil.rmtree, other_tmp, True)
+        with mock.patch.object(mcp_server, "_cache_instance", server_cache), \
+                mock.patch.dict(os.environ, {"TMPDIR": other_tmp, "TEMP": other_tmp, "TMP": other_tmp}):
             result = mcp_server.ejecutar_receta(codigo=code, segundos=60)
         self.assertEqual((result["codigo_salida"], result["salida"].strip()), (0, "True"), result)
         self.assertEqual(server_cache.program("ZZZ7777")["programa"], "programa de receta")

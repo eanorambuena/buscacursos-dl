@@ -62,7 +62,7 @@ ANSWER_CHARS = 60_000
 # arma según el plan de la consulta (OP_MakeRecord: p. ej. al ordenar o quitar duplicados); las
 # filas que devuelve tal cual (OP_ResultRow) no pasan por ese control.
 _MAX_TEXT = 10_000_000
-_MAX_COLUMNS = 64  # las tablas tienen 11 columnas; un SELECT * de las cuatro, 17
+_MAX_COLUMNS = 64  # ramos tiene 11 columnas; un SELECT * de las cuatro unidas USING (sigla), 16
 # Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 100 MB, casi todo
 # programas: cabe ordenarlos todos una vez). Junto con temp_store=MEMORY, un ORDER BY o GROUP BY
 # enorme se detiene en vez de llenar la memoria o escribir GB en archivos temporales. Vale para
@@ -295,7 +295,11 @@ class CatalogCache:
             programas = seed_programs() if seed is None else ()
         self._db.executemany("INSERT OR REPLACE INTO programas VALUES (?, ?, ?)",
                              ([p[k] for k in PROGRAM_FIELDS] for p in programas))
-        program_lines = self._read_programs()
+        try:
+            program_lines = self._read_programs()
+        except OSError as err:  # p. ej. una carpeta en su lugar: se usan los del paquete
+            log.warning("no se pudieron leer los programas guardados: %s", err)
+            program_lines = []
         self._db.commit()
         if self._overlay and len(lines) > len(self._seen) + _COMPACT_EVERY:
             self._compact()

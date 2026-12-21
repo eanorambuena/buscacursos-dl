@@ -7,7 +7,9 @@ con --solo-vigentes) y agrega a CARPETA/programas.jsonl una línea {"sigla", "pr
 por ramo; `programa` queda en null si Catálogo UC no tiene programa para esa sigla. Se puede
 cortar y volver a correr: sigue donde quedó. Con todo descargado:
 
-    python scripts/build_catalog_seed.py --programas CARPETA/programas.jsonl
+    python scripts/build_catalog_seed.py --solo-programas CARPETA/programas.jsonl
+
+(--programas rehace también el catálogo: va con --descarga de una descarga de hoy).
 
 Toma algo más de 1 hora con 12 hilos (unos 10 ramos por segundo, unos 43 mil ramos); más hilos
 cargan de más al servidor de la UC.

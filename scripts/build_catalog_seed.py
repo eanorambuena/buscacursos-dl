@@ -23,10 +23,14 @@ import gzip
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from bc_scraper.scraper.programs import clean_program  # noqa: E402
+
 _LINE = re.compile(r"^course\[([^\]]+)\]: (\{.*\})$")
 _REQ = {"req": "requisitos", "conn": "relacion", "restr": "restricciones", "equiv": "equivalencias"}
 
@@ -79,8 +83,9 @@ def build_programs(source: Path, out: Path) -> None:
     if cut:
         print(f"{source}: {cut} líneas cortadas, ignoradas")
     for r in records:  # la última lectura de cada sigla gana
-        if r.get("programa"):
-            programs[r["sigla"]] = {k: r[k] for k in ("sigla", "programa", "actualizado")}
+        if r.get("programa"):  # clean_program otra vez: lo descargado con una versión anterior
+            programs[r["sigla"]] = {"sigla": r["sigla"], "programa": clean_program(r["programa"]),
+                                    "actualizado": r["actualizado"]}
         else:
             programs.pop(r["sigla"], None)
     _write_gz(out, (programs[s] for s in sorted(programs)))

@@ -55,7 +55,7 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 | `actualizar_catalogo` | Refresca el caché con Catálogo UC y avisa cuánto tardará. |
 | `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts que Claude escribe con buscacursos-dl para preguntas nuevas; tienen límites (solo sitios `*.uc.cl`, escriben solo en su carpeta de salidas) contra descuidos, no contra código hecho para escapar: Claude pide confirmación antes de correrlos, léelos antes de aceptar. |
 | `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
-| `obtener_programa` | Texto del programa del curso. |
+| `obtener_programa` | Texto del programa del curso, leído en vivo (si Catálogo UC no responde, el guardado en el caché, con su fecha). |
 | `obtener_vacantes` | Vacantes de una sección por escuela (necesita cookies, ver abajo). |
 
 ## Actualizaciones

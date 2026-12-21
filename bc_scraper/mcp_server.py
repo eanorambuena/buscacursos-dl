@@ -337,9 +337,10 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
     - equivalencias(sigla, equivalente): una fila por sigla equivalente.
     - programas(sigla, programa, actualizado): el programa de cada ramo que lo tiene en
       Catálogo UC (unos 5 mil caracteres cada uno), en texto plano, con la fecha en que se
-      leyó. Catálogo UC escribe '?' en vez de ñ y de cada letra con tilde (salvo en los
-      títulos): busca con LIKE poniendo '_' en su lugar (p. ej. programa LIKE '%dise_o%'), no
-      con sin_tildes, que no arregla los '?' y sobre todos los programas tarda segundos. Pide
+      leyó. Catálogo UC escribe la ñ como '?' y las vocales casi siempre sin tilde (a veces
+      con '?' en su lugar): busca con LIKE poniendo '_' en vez de cada ñ o vocal con tilde
+      (p. ej. programa LIKE '%dise_o%' o '%an_lisis%'), no con sin_tildes, que no arregla los
+      '?' y sobre todos los programas tarda segundos. Pide
       pedazos con substr() o instr(), no el programa entero de muchos ramos: para uno,
       `obtener_programa`.
 
@@ -429,7 +430,8 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
 - from bc_scraper.scraper.requirements import get_requirements: (requisitos, relacion,
   restricciones, equivalencias) = get_requirements(cfg, sigla).
 - from bc_scraper.scraper.programs import get_program, clean_program: texto del programa (None si
-  Catálogo UC no tiene) = clean_program(get_program(cfg, sigla)).
+  Catálogo UC no tiene; ValueError si la página no lo trae, p. ej. una de error: reintenta) =
+  clean_program(get_program(cfg, sigla)).
 - from bc_scraper.scraper.search import bc_search, bc_periods: bc_periods(cfg) -> periodos;
   bc_search(cfg, sigla_o_prefijo, periodo, nrc=False) -> secciones [{nrc, initials, section, name,
   teachers, campus, credits, total_quota, available_quota, school, format, schedule, ...}];
@@ -533,17 +535,17 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
     evaluación y bibliografía) en texto plano, leído en vivo de Catálogo UC (y guardado en el caché).
 
     Si Catálogo UC no responde, o hoy no lo devuelve, entrega el guardado en el caché con su
-    fecha (`actualizado`) y un `aviso`. Catálogo UC escribe '?' en vez de ñ y de cada letra
-    con tilde (salvo en los títulos). Para buscar entre todos los programas usa `consultar_catalogo`.
+    fecha (`actualizado`) y un `aviso`. Catálogo UC escribe la ñ como '?' y las vocales casi
+    siempre sin tilde. Para buscar entre todos los programas usa `consultar_catalogo`.
     """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
     cached = _cache().program(sigla)
     try:
         # Con una copia guardada, quien pregunta no espera reintentos: un intento corto.
         program = clean_program(_scrape(get_program, _REVALIDATE if cached else _CATALOG, sigla))
-    except ToolError as err:
+    except (ToolError, ValueError) as err:  # ValueError: una página sin programa (p. ej. de error)
         if not cached:
-            raise
+            raise ToolError(f"{err}; intenta de nuevo en un rato.") if isinstance(err, ValueError) else err
         return {**cached, "fuente": "caché local",
                 "aviso": f"Catálogo UC no respondió; este programa es del {cached['actualizado']}. {err}"}
     if program is None:

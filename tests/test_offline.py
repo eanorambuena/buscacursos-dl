@@ -233,6 +233,8 @@ class McpServerTest(unittest.TestCase):
         raw = '<p class="x">Aprueba con nota < 4,0 si a<b</p><br/>Fin'
         with mock.patch.object(mcp_server, "get_program", return_value=raw):
             self.assertEqual(mcp_server.obtener_programa("IIC2233")["programa"], "Aprueba con nota < 4,0 si a<bFin")
+        with mock.patch.object(mcp_server, "get_program", return_value="A\r\nB\rC\r\r\nD"):  # \r suelto también
+            self.assertEqual(mcp_server.obtener_programa("IIC2233")["programa"], "A\nB\nC\n\nD")
 
     def test_unknown_sigla_requirements_is_an_error(self):
         with mock.patch.object(mcp_server, "get_requirements", return_value=("No tiene",) * 4), \
@@ -283,6 +285,24 @@ class DistributionTest(unittest.TestCase):
         served = {t.name for t in asyncio.run(mcp_server.server.list_tools())}
         listed = {t["name"] for t in self._json("mcpb/manifest.json")["tools"]}
         self.assertEqual(listed, served)
+
+    def test_the_repository_zip_fits_what_the_updater_downloads(self):
+        # La autoactualización baja el zip de todo el repositorio y lo corta pasado MAX_ZIP: si
+        # main creciera más, ninguna instalación podría actualizarse sola.
+        import io
+        import zipfile
+
+        from bc_scraper.updater import MAX_ZIP
+
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=self.ROOT, capture_output=True)
+        if listed.returncode:
+            self.skipTest("no es un checkout de git")
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in filter(None, listed.stdout.decode("utf-8").split("\0")):
+                if (self.ROOT / name).is_file():
+                    archive.write(self.ROOT / name, name)
+        self.assertLess(data.tell(), MAX_ZIP * 0.8)  # margen para que crezca un poco
 
     def test_plugin_runs_from_github_archive_without_git(self):
         spec = self._json("plugins/buscacursos-uc/.mcp.json")["mcpServers"]["buscacursos"]
