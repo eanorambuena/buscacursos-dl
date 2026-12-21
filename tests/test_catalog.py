@@ -354,7 +354,9 @@ class CatalogCacheTest(unittest.TestCase):
                         {"sigla": "MAT1620", "nombre": "\ud800", "visto": "2026-12-19"},
                         # Una fecha futura le ganaría para siempre a lo que se lea en vivo.
                         {"sigla": "MAT1620", "requisitos": "futuro", "visto": "2099-01-01"},
-                        {"sigla": "MAT1620", "requisitos": "futuro", "visto": "20991231"},
+                        {"sigla": "MAT1620", "requisitos": "compacta", "visto": "20261202"},
+                        {"sigla": "MAT1620", "requisitos": "semana ISO", "visto": "2026-W49-3"},
+                        {"sigla": "MAT1620", "requisitos": "compacta", "actualizado": "20261202"},
                         {"sigla": "MAT1620", "requisitos": "futuro", "actualizado": "2099-01-01"}):
                 f.write(json.dumps(bad) + "\n")
             f.write('{"sigla": "MAT1620", "visto": "2026-12-19", "x": ' + "[" * 100_000 + "]" * 100_000 + "}\n")

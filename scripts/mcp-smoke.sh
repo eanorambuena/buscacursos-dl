@@ -68,15 +68,16 @@ count='filas\\":(\\n| )*\[(\\n| )*\[(\\n| )*[1-9]'   # con o sin sangría (mcp 2
 [[ $inv =~ $count ]] || fail "consultar_catalogo no encontró ramos que piden MAT1610: ${inv:0:300}"
 echo "OK  consultar_catalogo: ramos que piden MAT1610, sin consultar a la UC"
 
-# El programa sale de Catálogo UC en vivo o, si no responde, de la foto del paquete.
+# El programa sale de Catálogo UC en vivo o, si no se puede leer, del caché local (la foto del
+# paquete o lo que guardó una corrida anterior que comparte la carpeta del caché).
 send '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"obtener_programa","arguments":{"sigla":"IIC2233"}}}'
 prog=$(read_id 8) || fail "sin respuesta a obtener_programa"
 [[ $prog == *'"isError":false'* && $prog == *"PROGRAMACION AVANZADA"* ]] || fail "obtener_programa falló: ${prog:0:300}"
 if [[ $prog == *"Catálogo UC (en vivo)"* ]]; then
   echo "OK  obtener_programa(IIC2233) leyó Catálogo UC en vivo"
 else
-  echo "OK  obtener_programa(IIC2233) desde la foto del paquete: no se pudo leer en Catálogo UC"
-  [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::obtener_programa no leyó Catálogo UC en vivo; respondió la foto del paquete"
+  echo "OK  obtener_programa(IIC2233) desde el caché local: no se pudo leer en Catálogo UC"
+  [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::obtener_programa no leyó Catálogo UC en vivo; respondió el caché local"
 fi
 
 # Una receta corre aislada en otro proceso: puede consultar la UC, no otros sitios.
