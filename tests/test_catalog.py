@@ -4,6 +4,7 @@
 """
 
 import atexit
+import datetime
 import io
 import json
 import os
@@ -48,7 +49,7 @@ SEED = [
 
 PROGRAMS = [
     {"sigla": "MAT1610", "programa": "CURSO : CALCULO I\nI. DESCRIPCION\nLimites y derivadas.",
-     "actualizado": "2026-12-21"},
+     "actualizado": "2026-12-01"},
 ]
 
 
@@ -382,44 +383,44 @@ class ProgramCacheTest(unittest.TestCase):
 
     def test_a_saved_program_survives_a_restart(self):
         cache, directory = _fresh_cache()
-        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))
-        self.assertFalse(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))  # nada nuevo
+        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-02"))
+        self.assertFalse(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-02"))  # nada nuevo
         again, _ = _fresh_cache(directory)
         self.assertEqual(again.program("MAT1620"),
-                         {"sigla": "MAT1620", "programa": "CURSO : CALCULO II", "actualizado": "2026-12-22"})
+                         {"sigla": "MAT1620", "programa": "CURSO : CALCULO II", "actualizado": "2026-12-02"})
         self.assertEqual((directory / "programas.jsonl").read_text(encoding="utf-8").count("\n"), 1)
 
     def test_a_newer_seed_program_beats_an_older_saved_one(self):
         cache, directory = _fresh_cache()
-        cache.save_program("MAT1610", "viejo", "2026-10-01")  # antes que la foto (2026-12-21)
+        cache.save_program("MAT1610", "viejo", "2026-10-01")  # antes que la foto (2026-12-01)
         for compact in (False, True):
             with self.subTest(compact=compact), \
                     mock.patch("bc_scraper.catalog_cache._COMPACT_PROGRAMS", -1 if compact else 10 ** 9):
                 again, _ = _fresh_cache(directory)
                 self.assertEqual(again.program("MAT1610")["programa"], PROGRAMS[0]["programa"])
-        again.save_program("MAT1610", "nuevo", "2026-12-25")
+        again.save_program("MAT1610", "nuevo", "2026-12-05")
         self.assertEqual(_fresh_cache(directory)[0].program("MAT1610")["programa"], "nuevo")
 
     def test_compaction_keeps_one_line_per_program(self):
         cache, directory = _fresh_cache()
-        for day in range(22, 28):
+        for day in range(12, 18):
             cache.save_program("MAT1620", f"version {day}", f"2026-12-{day}")
         with mock.patch("bc_scraper.catalog_cache._COMPACT_PROGRAMS", 0):
             again, _ = _fresh_cache(directory)
-        self.assertEqual(again.program("MAT1620")["programa"], "version 27")
+        self.assertEqual(again.program("MAT1620")["programa"], "version 17")
         lines = (directory / "programas.jsonl").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([json.loads(line)["programa"] for line in lines], ["version 27"])
+        self.assertEqual([json.loads(line)["programa"] for line in lines], ["version 17"])
 
     def test_badly_typed_program_lines_are_ignored(self):
         cache, directory = _fresh_cache()
         with (directory / "programas.jsonl").open("a", encoding="utf-8") as f:
-            for bad in ({"sigla": "MAT1620", "programa": 5, "actualizado": "2026-12-22"},
+            for bad in ({"sigla": "MAT1620", "programa": 5, "actualizado": "2026-12-02"},
                         {"sigla": "MAT1620", "programa": "x"}, {"sigla": 5, "programa": "x", "actualizado": "x"},
-                        {"sigla": "MAT1620", "programa": "x" * 2_000_000, "actualizado": "2026-12-22"},
+                        {"sigla": "MAT1620", "programa": "x" * 2_000_000, "actualizado": "2026-12-02"},
                         [1, 2]):
                 f.write(json.dumps(bad) + "\n")
             f.write('{"sigla": "MAT1620", "programa": "cort')  # cortada sin salto de línea
-        cache.save_program("EYP1016", "ok", "2026-12-22")
+        cache.save_program("EYP1016", "ok", "2026-12-02")
         again, _ = _fresh_cache(directory)
         self.assertIsNone(again.program("MAT1620"))
         self.assertEqual(again.program("EYP1016")["programa"], "ok")
@@ -431,18 +432,39 @@ class ProgramCacheTest(unittest.TestCase):
         self.assertEqual(cache.program("MAT1610"), PROGRAMS[0])
         cache.reload()
         self.assertFalse(cache.save_program("MAT1610", PROGRAMS[0]["programa"], PROGRAMS[0]["actualizado"]))
-        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22"))  # sigue en memoria
+        self.assertTrue(cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-02"))  # sigue en memoria
         self.assertEqual(cache.program("MAT1620")["programa"], "CURSO : CALCULO II")
 
     def test_an_unreadable_catalog_file_keeps_the_saved_programs(self):
         cache, directory = _fresh_cache()
-        cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22")
+        cache.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-02")
         (directory / "catalogo.jsonl").mkdir()  # el otro archivo del caché, ilegible
         again, _ = _fresh_cache(directory)
         self.assertEqual(again.program("MAT1620")["programa"], "CURSO : CALCULO II")
-        cache.save_program("EYP1016", "ok", "2026-12-23")  # otro proceso guarda uno más
+        cache.save_program("EYP1016", "ok", "2026-12-03")  # otro proceso guarda uno más
         again.reload()
         self.assertEqual(again.program("EYP1016")["programa"], "ok")
+
+    def test_an_older_program_does_not_replace_a_newer_one(self):
+        # Al reiniciar gana la fecha más nueva: guardar uno más viejo no puede ganar antes.
+        cache, directory = _fresh_cache()
+        cache.save_program("MAT1620", "nuevo", "2026-12-05")
+        self.assertFalse(cache.save_program("MAT1620", "viejo", "2026-12-03"))
+        self.assertEqual(cache.program("MAT1620")["programa"], "nuevo")
+        self.assertEqual(_fresh_cache(directory)[0].program("MAT1620")["programa"], "nuevo")
+
+    def test_program_lines_with_an_impossible_date_are_ignored(self):
+        # Una línea con fecha futura (o que no existe) taparía para siempre lo que se lea en vivo.
+        cache, directory = _fresh_cache()
+        tomorrow = datetime.date.today() + datetime.timedelta(days=1)
+        with (directory / "programas.jsonl").open("a", encoding="utf-8") as f:
+            for i, date in enumerate(("2099-01-01", "2026-99-99", "２０２６-１２-０２",
+                                      (tomorrow + datetime.timedelta(days=1)).isoformat())):
+                f.write(json.dumps({"sigla": f"FUT100{i}", "programa": "x", "actualizado": date}) + "\n")
+            f.write(json.dumps({"sigla": "FUT1009", "programa": "ok", "actualizado": tomorrow.isoformat()}) + "\n")
+        again, _ = _fresh_cache(directory)
+        self.assertEqual([again.program(f"FUT100{i}") for i in range(4)], [None] * 4)
+        self.assertEqual(again.program("FUT1009")["programa"], "ok")  # mañana: otra zona horaria
 
     def test_a_program_saved_the_day_of_the_seed_beats_the_seed(self):
         cache, directory = _fresh_cache()
@@ -452,15 +474,16 @@ class ProgramCacheTest(unittest.TestCase):
     def test_an_invalid_program_is_refused(self):
         cache, _ = _fresh_cache()
         for bad in ({"programa": 5}, {"programa": "x" * 2_000_000}, {"actualizado": 5}, {"sigla": None},
-                    {"actualizado": "mañana"}, {"actualizado": "9999-99-99x"}):
+                    {"actualizado": "mañana"}, {"actualizado": "9999-99-99x"}, {"actualizado": "2026-99-99"},
+                    {"actualizado": "２０２６-１２-０２"}, {"actualizado": "2099-01-01"}, {"actualizado": "2026-12-02\n"}):
             with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
-                cache.save_program(**{"sigla": "MAT1620", "programa": "x", "actualizado": "2026-12-22", **bad})
+                cache.save_program(**{"sigla": "MAT1620", "programa": "x", "actualizado": "2026-12-02", **bad})
         self.assertIsNone(cache.program("MAT1620"))
 
     def test_reload_picks_up_a_program_saved_by_another_process(self):
         cache, directory = _fresh_cache()
         other, _ = _fresh_cache(directory)  # p. ej. una receta
-        other.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-22")
+        other.save_program("MAT1620", "CURSO : CALCULO II", "2026-12-02")
         cache.reload()
         self.assertEqual(cache.program("MAT1620")["programa"], "CURSO : CALCULO II")
 
@@ -814,8 +837,8 @@ class StaleWhileRevalidateTest(unittest.TestCase):
             with self.assertRaises(ToolError):  # sin copia guardada
                 mcp_server.obtener_programa("MAT1620")
         self.assertEqual((result["programa"], result["fuente"], result["actualizado"]),
-                         (PROGRAMS[0]["programa"], "caché local", "2026-12-21"))
-        self.assertIn("2026-12-21", result["aviso"])
+                         (PROGRAMS[0]["programa"], "caché local", PROGRAMS[0]["actualizado"]))
+        self.assertIn(PROGRAMS[0]["actualizado"], result["aviso"])
 
     def test_program_missing_today_keeps_the_saved_one_with_a_warning(self):
         with mock.patch.object(mcp_server, "get_program", return_value="Programa de curso no disponible"):

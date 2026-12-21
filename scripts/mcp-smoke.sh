@@ -43,6 +43,7 @@ if [[ $periods == *'"isError":true'* && $periods == *"verificación anti-bots"* 
   # Buscacursos a veces pide su verificación anti-bots a las máquinas de CI: no depende del
   # servidor, que igual la explica en vez de devolver datos vacíos.
   echo "SALTADO  listar_periodos: buscacursos.uc.cl pidió su verificación anti-bots (el servidor lo explica)"
+  [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::listar_periodos saltado: buscacursos.uc.cl pidió su verificación anti-bots"
 else
   [[ $periods == *'"isError":false'* && $periods == *periodo* ]] || fail "listar_periodos falló: ${periods:0:300}"
   echo "OK  listar_periodos consultó la UC en vivo"
@@ -71,7 +72,12 @@ echo "OK  consultar_catalogo: ramos que piden MAT1610, sin consultar a la UC"
 send '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"obtener_programa","arguments":{"sigla":"IIC2233"}}}'
 prog=$(read_id 8) || fail "sin respuesta a obtener_programa"
 [[ $prog == *'"isError":false'* && $prog == *"PROGRAMACION AVANZADA"* ]] || fail "obtener_programa falló: ${prog:0:300}"
-echo "OK  obtener_programa(IIC2233)"
+if [[ $prog == *"Catálogo UC (en vivo)"* ]]; then
+  echo "OK  obtener_programa(IIC2233) leyó Catálogo UC en vivo"
+else
+  echo "OK  obtener_programa(IIC2233) desde la foto del paquete: Catálogo UC no respondió"
+  [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::obtener_programa no leyó Catálogo UC en vivo; respondió la foto del paquete"
+fi
 
 # Una receta corre aislada en otro proceso: puede consultar la UC, no otros sitios.
 code='import requests\nprint(requests.get(\"https://catalogo.uc.cl/\", timeout=30).status_code)\ntry:\n    requests.get(\"https://example.com/\", timeout=10)\n    print(\"FUERA\")\nexcept Exception:\n    print(\"bloqueado\")'

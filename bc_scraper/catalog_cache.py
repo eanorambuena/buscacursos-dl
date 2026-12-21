@@ -137,13 +137,24 @@ def _valid(r: Any) -> bool:
     return True
 
 
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _past_date(v: str) -> bool:
+    """Una fecha AAAA-MM-DD que existe y no es de después de mañana (mañana, por las zonas
+    horarias): una línea con fecha futura le ganaría para siempre a lo que se lea en vivo."""
+    if not _DATE.fullmatch(v):
+        return False
+    try:
+        return datetime.date.fromisoformat(v) <= datetime.date.today() + datetime.timedelta(days=1)
+    except ValueError:
+        return False
 
 
 def _valid_program(r: Any) -> bool:
     """Una línea del archivo de programas del usuario que se puede aplicar."""
     return (isinstance(r, dict) and all(_text(r.get(k)) for k in PROGRAM_FIELDS)
-            and _DATE.fullmatch(r["actualizado"]) is not None)
+            and _past_date(r["actualizado"]))
 
 
 def _seen(r: Dict[str, Any]) -> str:
@@ -391,12 +402,14 @@ class CatalogCache:
 
     def save_program(self, sigla: str, programa: str, actualizado: Optional[str] = None) -> bool:
         """Guarda el programa de un ramo leído en `actualizado` (hoy, si no se indica). Devuelve
-        si había algo nuevo (otro texto u otra fecha) que guardar."""
+        si había algo nuevo (otro texto u otra fecha, no más vieja que la guardada) que guardar."""
         record = {"sigla": sigla, "programa": programa, "actualizado": actualizado or _today()}
         if not _valid_program(record):
             raise ValueError(f"programa inválido para {sigla}")
         with self._lock:
-            if self.program(sigla) == record:
+            current = self.program(sigla)
+            # Al reiniciar gana la fecha más nueva (ver _read_programs): uno más viejo no reemplaza.
+            if current == record or (current and record["actualizado"] < current["actualizado"]):
                 return False
             self._db.execute("INSERT OR REPLACE INTO programas VALUES (?, ?, ?)",
                              [record[k] for k in PROGRAM_FIELDS])
