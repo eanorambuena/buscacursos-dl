@@ -171,6 +171,21 @@ class McpServerTest(unittest.TestCase):
             with self.assertRaises(ToolError):
                 call()
 
+    def test_accepts_siglas_with_underscore(self):
+        # UC_0001 (Voces. Diálogo Ciudadano y Bien Común) existe en Buscacursos y Catálogo UC.
+        voces = {**RAW_SECTION, "initials": "UC_0001", "name": "Voces. Diálogo Ciudadano y Bien Común"}
+        with mock.patch.object(mcp_server, "bc_search", return_value=[voces]) as bc:
+            result = mcp_server.buscar_secciones(sigla="uc_0001", periodo="2026-1")
+        self.assertEqual(bc.call_args.args[1], "UC_0001")
+        self.assertIn("UC_0001", result["cursos"])
+        for sigla in ("UC_0001", "UC_", "UC_00"):
+            self.assertEqual(mcp_server._code(sigla, "sigla", mcp_server._SIGLA, "x"), sigla)
+
+    def test_underscore_does_not_open_the_sigla_to_other_characters(self):
+        for sigla in ("_", "_UC0001", "UC-0001", "UC_0001&x=1", "UC 0001", "UC_00012345"):
+            with self.subTest(sigla=sigla), self.assertRaises(ToolError):
+                mcp_server._code(sigla, "sigla", mcp_server._SIGLA, "x")
+
     def test_buscar_secciones_groups_and_truncates(self):
         second = {**RAW_SECTION, "nrc": "10027", "section": 2}
         with mock.patch.object(mcp_server, "bc_search", return_value=[RAW_SECTION, second]):

@@ -179,6 +179,11 @@ def default_dir() -> Path:
     return Path(base) / "buscacursos-dl"
 
 
+def like_literal(text: str) -> str:
+    """`text` escapado para un LIKE con ESCAPE '\\': %, _ y \\ se buscan tal cual (UC_0001)."""
+    return re.sub(r"([\\%_])", r"\\\1", text)
+
+
 def sin_tildes(text: Optional[str]) -> Optional[str]:
     """Minúsculas y sin tildes, para comparar nombres ('Programación' == 'programacion')."""
     if text is None:
@@ -472,8 +477,8 @@ class CatalogCache:
 
     def siglas(self, prefijo: str = "") -> List[str]:
         with self._lock:
-            rows = self._db.execute("SELECT sigla FROM ramos WHERE sigla LIKE ? || '%' ORDER BY sigla",
-                                    (prefijo,)).fetchall()
+            rows = self._db.execute("SELECT sigla FROM ramos WHERE sigla LIKE ? || '%' ESCAPE '\\' "
+                                    "ORDER BY sigla", (like_literal(prefijo),)).fetchall()
         return [s for (s,) in rows]
 
     def dump(self) -> Iterable[Dict[str, Any]]:

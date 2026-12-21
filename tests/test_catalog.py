@@ -779,6 +779,20 @@ class StaleWhileRevalidateTest(unittest.TestCase):
                 found = mcp_server.buscar_en_catalogo(sigla="ZZZ", nombre=nombre)["ramos"]
             self.assertEqual([r["sigla"] for r in found], [sigla], nombre)  # tal cual, no comodines de LIKE
 
+    def test_search_fallback_takes_an_underscore_in_the_sigla_literally(self):
+        def down(cfg, sigla, nombre=""):
+            raise ConnectionError("caído")
+
+        self.cache.upsert([{"sigla": s, "nombre": "Voces"} for s in ("UC_0001", "UCX0001")])
+        with mock.patch.object(mcp_server, "catalogo_search", down):
+            found = mcp_server.buscar_en_catalogo(sigla="uc_0001")["ramos"]
+        self.assertEqual([r["sigla"] for r in found], ["UC_0001"])  # no UCX0001: _ no es comodín
+
+    def test_prefix_with_underscore_lists_only_those_siglas(self):
+        self.cache.upsert([{"sigla": s, "nombre": "Ramo"} for s in ("UC_0001", "UCX0001", "UC10001")])
+        self.assertEqual(self.cache.siglas("UC_"), ["UC_0001"])
+        self.assertEqual(self.cache.siglas("UC"), ["UC10001", "UCX0001", "UC_0001"])
+
     def test_sql_tool_tells_a_slow_query_from_a_rejected_one(self):
         slow = mock.Mock()
         for error, said, unsaid in ((sqlite3.OperationalError("interrupted"), "pasó de 5 s", "rechazada"),

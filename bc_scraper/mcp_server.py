@@ -29,7 +29,7 @@ from mcp.types import ToolAnnotations
 from . import __version__, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
-from .catalog_cache import ANSWER_CHARS, CatalogCache, limit_sqlite_memory, sin_tildes, too_slow
+from .catalog_cache import ANSWER_CHARS, CatalogCache, like_literal, limit_sqlite_memory, sin_tildes, too_slow
 from .scraper.banner import banner_quota
 from .scraper.programs import clean_program, get_program
 from .scraper.request import BotChallengeError
@@ -55,7 +55,8 @@ _TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo p
 _LIVE = {**_FAST, "cookies": os.environ.get("BC_COOKIES") or None, "disable-cache": True}
 
 _MAX_RESULTS = 200
-_SIGLA = re.compile(r"[A-Z0-9]{1,10}")
+# Hay siglas con guion bajo, como UC_0001 (Actividades Universitarias). Es seguro en la URL.
+_SIGLA = re.compile(r"[A-Z0-9][A-Z0-9_]{0,9}")
 _NRC = re.compile(r"\d{1,6}")
 _PERIODO = re.compile(r"\d{4}-[1-3]")
 # Hasta cuántos ramos se revalidan dentro de la misma llamada (~10 s); más, en segundo plano.
@@ -70,7 +71,8 @@ server = MCPServer(
         "Consulta cursos de la Pontificia Universidad Católica de Chile (UC). "
         "Buscacursos tiene las secciones dictadas en un periodo (profesores, horario, "
         "sala, vacantes); Catálogo UC tiene todos los ramos, vigentes o no, con sus "
-        "requisitos y programas. Las siglas tienen la forma IIC2233 y los periodos "
+        "requisitos y programas. Las siglas tienen la forma IIC2233 (algunas llevan guion bajo, como "
+        "UC_0001) y los periodos "
         "AAAA-S (1 = primer semestre, 2 = segundo, 3 = TAV). Si no sabes el periodo, "
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
@@ -245,10 +247,10 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
     except ToolError as err:  # sin Catálogo en vivo: lo que haya en el caché, con su fecha
         # Como Catálogo: la sigla puede estar en cualquier parte y el nombre sin tildes.
-        # % y _ se buscan tal cual, no como comodines de LIKE (ningún nombre los tiene).
-        where = ("FROM ramos WHERE sigla LIKE ? AND sin_tildes(COALESCE(nombre, '')) LIKE ? ESCAPE '\\'")
-        literal = re.sub(r"([\\%_])", r"\\\1", sin_tildes(nombre.strip()) or "")
-        params = (f"%{sigla}%", f"%{literal}%")
+        # % y _ se buscan tal cual, no como comodines de LIKE (UC_0001 lleva guion bajo).
+        where = ("FROM ramos WHERE sigla LIKE ? ESCAPE '\\' "
+                 "AND sin_tildes(COALESCE(nombre, '')) LIKE ? ESCAPE '\\'")
+        params = (f"%{like_literal(sigla)}%", f"%{like_literal(sin_tildes(nombre.strip()) or '')}%")
         aviso = f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"
         try:
             cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
