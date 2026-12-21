@@ -44,6 +44,18 @@
   }
   .hash { display: block; margin-top: .25rem; font-size: .8rem; }
   .otros { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: .95rem; }
+  .anteriores { margin-top: 1rem; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1.5rem; }
+  .anteriores summary { cursor: pointer; font-weight: 600; }
+  .selector { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: 1rem 0 .5rem; }
+  .selector select {
+    font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 8px; padding: .55rem .8rem; min-width: 14rem;
+  }
+  .version { margin-top: .75rem; }
+  .version h3 { font-size: 1rem; margin: 0 0 .25rem; }
+  .version .fecha { color: var(--muted); font-weight: 400; }
+  .version .otros { margin-top: .5rem; }
+  .js .version[hidden] { display: none; }
   .note {
     border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted);
   }
@@ -58,18 +70,67 @@
 
   <section class="download">
     <a class="button" id="principal" href="buscacursos-uc-windows.mcpb" download>Descargar para Windows</a>
-    <p class="meta" id="principal-meta">Versión 0.3.0 · trae su propio Python: no descarga nada al instalar</p>
+    <p class="meta" id="principal-meta">Versión 0.3.1 · trae su propio Python: no descarga nada al instalar</p>
     <ul class="otros">
       <li><a href="buscacursos-uc-windows.mcpb" download>Windows</a> · 51 MB
-        <code class="hash">SHA-256 67d421a0852e7327b0ee659f387e01b7948be7dd07cd0b9f417db8339296d351</code></li>
+        <code class="hash">SHA-256 0346c8f405a440d657949c95089d4d231d80dde04c6b43022eaca151e655eee3</code></li>
       <li><a href="buscacursos-uc-macos.mcpb" download>macOS</a> (Apple Silicon e Intel) · 84 MB
-        <code class="hash">SHA-256 b6338852b3352f0aa270f0a93489e2d9af83310c114a18493dea9a596a5118e8</code></li>
+        <code class="hash">SHA-256 85204fd250d0c9386515d7acfc7748ae60e1089bd9c6730e68b159c07b09dc14</code></li>
       <li><a href="buscacursos-uc-linux.mcpb" download>Linux</a> (x86-64) · 60 MB
-        <code class="hash">SHA-256 aae1d015def92f3a3969513d9d7f02a3e02dbfd117048c424fed7d991d26fadd</code></li>
+        <code class="hash">SHA-256 6761c5a36b6736ea503d395e3e0d1c217e2e12386a200c525ca8a6a6ce98f603</code></li>
       <li><a href="buscacursos-uc.mcpb" download>Versión liviana, para cualquier sistema</a> · 23 MB: Claude Desktop descarga Python y las dependencias en la primera consulta
-        <code class="hash">SHA-256 576d807b5a264192855f78629f4adb373554884fee3864881699d562ebcd2f17</code></li>
+        <code class="hash">SHA-256 1e072745417036ba277f2ccc269a95ce04d55a645274755f3a6daacce2c87975</code></li>
     </ul>
   </section>
+
+  <details class="anteriores" id="anteriores">
+    <summary>Instalar una versión anterior</summary>
+    <p class="meta">Elige la versión como en un launcher: la última queda marcada por defecto. Desde la 0.3.0 la extensión se actualiza sola a la última versión una vez al día, así que una versión anterior no se queda fija: sirve para probar o si la última te falla.</p>
+    <div class="selector">
+      <label for="version">Versión</label>
+      <select id="version">
+        <option value="0.3.1" selected>0.3.1 · la última</option>
+        <option value="0.3.0">0.3.0</option>
+        <option value="0.2.0">0.2.0</option>
+      </select>
+      <a class="button" id="version-boton" href="buscacursos-uc-windows.mcpb" download>Descargar 0.3.1</a>
+    </div>
+
+    <div class="version" data-version="0.3.1" data-carpeta="">
+      <h3>0.3.1 <span class="fecha">· 21 de diciembre de 2026</span></h3>
+      <p>Acepta siglas con guion bajo, como UC_0001 («Voces. Diálogo Ciudadano y Bien Común»).</p>
+      <ul class="otros">
+        <li><a href="buscacursos-uc-windows.mcpb" download>Windows</a> · 51 MB</li>
+        <li><a href="buscacursos-uc-macos.mcpb" download>macOS</a> · 84 MB</li>
+        <li><a href="buscacursos-uc-linux.mcpb" download>Linux</a> · 60 MB</li>
+        <li><a href="buscacursos-uc.mcpb" download>Liviana, para cualquier sistema</a> · 23 MB</li>
+      </ul>
+    </div>
+
+    <div class="version" data-version="0.3.0" data-carpeta="versiones/0.3.0/">
+      <h3>0.3.0 <span class="fecha">· 21 de diciembre de 2026</span></h3>
+      <p>Copia del catálogo con más de 43 000 ramos, TAV, recetas, actualización automática y extensiones que traen su propio Python.</p>
+      <ul class="otros">
+        <li><a href="versiones/0.3.0/buscacursos-uc-windows.mcpb" download>Windows</a> · 51 MB
+          <code class="hash">SHA-256 67d421a0852e7327b0ee659f387e01b7948be7dd07cd0b9f417db8339296d351</code></li>
+        <li><a href="versiones/0.3.0/buscacursos-uc-macos.mcpb" download>macOS</a> · 84 MB
+          <code class="hash">SHA-256 b6338852b3352f0aa270f0a93489e2d9af83310c114a18493dea9a596a5118e8</code></li>
+        <li><a href="versiones/0.3.0/buscacursos-uc-linux.mcpb" download>Linux</a> · 60 MB
+          <code class="hash">SHA-256 aae1d015def92f3a3969513d9d7f02a3e02dbfd117048c424fed7d991d26fadd</code></li>
+        <li><a href="versiones/0.3.0/buscacursos-uc.mcpb" download>Liviana, para cualquier sistema</a> · 23 MB
+          <code class="hash">SHA-256 576d807b5a264192855f78629f4adb373554884fee3864881699d562ebcd2f17</code></li>
+      </ul>
+    </div>
+
+    <div class="version" data-version="0.2.0" data-carpeta="versiones/0.2.0/">
+      <h3>0.2.0 <span class="fecha">· 18 de diciembre de 2026</span></h3>
+      <p>Primera versión: secciones, requisitos y programas en vivo. Solo existe la versión liviana, y no se actualiza sola.</p>
+      <ul class="otros">
+        <li><a href="versiones/0.2.0/buscacursos-uc.mcpb" download>Liviana, para cualquier sistema</a> · 103 KB
+          <code class="hash">SHA-256 2d0bea20b44a145a7f33e2f414c4be61655d38bc37064e283eb941fe297c81b7</code></li>
+      </ul>
+    </div>
+  </details>
   <script>
     (function () {
       var ua = navigator.userAgent, os = /Mac/.test(ua) && !/iPhone|iPad/.test(ua) ? ["macos", "macOS"]
@@ -77,6 +138,24 @@
       var a = document.getElementById("principal");
       a.href = "buscacursos-uc-" + os[0] + ".mcpb";
       a.textContent = "Descargar para " + os[1];
+
+      // Selector de versiones: muestra solo la elegida y apunta el botón al archivo de tu sistema.
+      document.documentElement.className += " js";
+      var select = document.getElementById("version"), boton = document.getElementById("version-boton");
+      var bloques = document.querySelectorAll(".version");
+      function elegir() {
+        for (var i = 0; i < bloques.length; i++) {
+          var b = bloques[i], activo = b.getAttribute("data-version") === select.value;
+          b.hidden = !activo;
+          if (!activo) continue;
+          var propio = b.querySelector('a[href$="buscacursos-uc-' + os[0] + '.mcpb"]');
+          var liviana = b.querySelector('a[href$="buscacursos-uc.mcpb"]');
+          boton.href = (propio || liviana).getAttribute("href");
+          boton.textContent = "Descargar " + select.value + (propio ? " para " + os[1] : " (liviana)");
+        }
+      }
+      select.addEventListener("change", elegir);
+      elegir();
     })();
   </script>
 
