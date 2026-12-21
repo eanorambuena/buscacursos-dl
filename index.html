@@ -43,6 +43,7 @@
     font: .9em ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere;
   }
   .hash { display: block; margin-top: .25rem; font-size: .8rem; }
+  .otros { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: .95rem; }
   .note {
     border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted);
   }
@@ -53,23 +54,40 @@
 <body>
 <main>
   <h1>Buscacursos UC para Claude</h1>
-  <p class="lead">Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas, incluido el TAV. Trae una copia de los más de 43 000 ramos del catálogo, así que responde al instante incluso preguntas sobre todos los ramos a la vez. Funciona en Claude Desktop para Windows y macOS, sin instalar Python ni nada más.</p>
+  <p class="lead">Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas, incluido el TAV. Trae una copia de los más de 43 000 ramos del catálogo, así que responde al instante incluso preguntas sobre todos los ramos a la vez. Funciona en Claude Desktop para Windows, macOS y Linux, sin instalar Python ni nada más.</p>
 
   <section class="download">
-    <a class="button" href="buscacursos-uc.mcpb" download>Descargar buscacursos-uc.mcpb</a>
-    <p class="meta">Versión 0.3.0 · 23 MB · extensión de Claude Desktop
-      <code class="hash">SHA-256 576d807b5a264192855f78629f4adb373554884fee3864881699d562ebcd2f17</code>
-    </p>
+    <a class="button" id="principal" href="buscacursos-uc-windows.mcpb" download>Descargar para Windows</a>
+    <p class="meta" id="principal-meta">Versión 0.3.0 · trae su propio Python: no descarga nada al instalar</p>
+    <ul class="otros">
+      <li><a href="buscacursos-uc-windows.mcpb" download>Windows</a> · 51 MB
+        <code class="hash">SHA-256 67d421a0852e7327b0ee659f387e01b7948be7dd07cd0b9f417db8339296d351</code></li>
+      <li><a href="buscacursos-uc-macos.mcpb" download>macOS</a> (Apple Silicon e Intel) · 84 MB
+        <code class="hash">SHA-256 b6338852b3352f0aa270f0a93489e2d9af83310c114a18493dea9a596a5118e8</code></li>
+      <li><a href="buscacursos-uc-linux.mcpb" download>Linux</a> (x86-64) · 60 MB
+        <code class="hash">SHA-256 aae1d015def92f3a3969513d9d7f02a3e02dbfd117048c424fed7d991d26fadd</code></li>
+      <li><a href="buscacursos-uc.mcpb" download>Versión liviana, para cualquier sistema</a> · 23 MB: Claude Desktop descarga Python y las dependencias en la primera consulta
+        <code class="hash">SHA-256 576d807b5a264192855f78629f4adb373554884fee3864881699d562ebcd2f17</code></li>
+    </ul>
   </section>
+  <script>
+    (function () {
+      var ua = navigator.userAgent, os = /Mac/.test(ua) && !/iPhone|iPad/.test(ua) ? ["macos", "macOS"]
+        : /Linux/.test(ua) && !/Android/.test(ua) ? ["linux", "Linux"] : ["windows", "Windows"];
+      var a = document.getElementById("principal");
+      a.href = "buscacursos-uc-" + os[0] + ".mcpb";
+      a.textContent = "Descargar para " + os[1];
+    })();
+  </script>
 
   <h2>Instalar en Claude Desktop</h2>
   <ol>
-    <li>Descarga el archivo de arriba.</li>
+    <li>Descarga el archivo de tu sistema (el botón azul ya lo elige).</li>
     <li>En Claude Desktop, abre <strong>Configuración → Extensiones</strong> y arrastra el archivo a esa ventana (o haz doble clic en el archivo).</li>
     <li>Pulsa <strong>Instalar</strong>. Si te pide «Cookies de Buscacursos», déjalo vacío.</li>
     <li>Abre un chat nuevo y pregunta.</li>
   </ol>
-  <p class="note">La primera consulta tarda 1–2 minutos: Claude Desktop descarga Python y las dependencias (unos 40 MB). Desde la segunda es inmediato.</p>
+  <p class="note">La extensión trae su propio Python y todas las dependencias: funciona apenas la instalas, sin descargar nada más y sin importar la red en que estés. Solo la versión liviana descarga Python en la primera consulta (1–2 minutos).</p>
 
   <h2>Preguntas de ejemplo</h2>
   <ul>
@@ -99,7 +117,7 @@
   <h2>Si algo falla</h2>
   <ul>
     <li>Cierra Claude Desktop por completo (también desde la bandeja del sistema) y vuelve a abrirlo.</li>
-    <li>Necesitas una versión de Claude Desktop que acepte extensiones de tipo <code>uv</code>; si la tuya no la acepta, actualízala.</li>
+    <li>Si usas la versión liviana y falla la primera consulta, tu Claude Desktop puede no aceptar extensiones de tipo <code>uv</code> o tu red bloquear la descarga: usa la versión de tu sistema.</li>
     <li>El registro del servidor está en <code>%APPDATA%\Claude\logs\</code> en Windows y en <code>~/Library/Logs/Claude/</code> en macOS, en un archivo cuyo nombre empieza con <code>mcp</code>.</li>
     <li>Si la UC muestra una verificación anti-bots, espera unos minutos y reintenta.</li>
     <li>Reporta problemas en <a href="https://github.com/eanorambuena/buscacursos-dl/issues">GitHub</a>.</li>
