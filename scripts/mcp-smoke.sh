@@ -75,7 +75,7 @@ prog=$(read_id 8) || fail "sin respuesta a obtener_programa"
 if [[ $prog == *"Catálogo UC (en vivo)"* ]]; then
   echo "OK  obtener_programa(IIC2233) leyó Catálogo UC en vivo"
 else
-  echo "OK  obtener_programa(IIC2233) desde la foto del paquete: Catálogo UC no respondió"
+  echo "OK  obtener_programa(IIC2233) desde la foto del paquete: no se pudo leer en Catálogo UC"
   [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::obtener_programa no leyó Catálogo UC en vivo; respondió la foto del paquete"
 fi
 

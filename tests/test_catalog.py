@@ -329,7 +329,11 @@ class CatalogCacheTest(unittest.TestCase):
             for bad in ({"sigla": "MAT1620", "creditos": [1]}, {"sigla": "MAT1620", "requisitos": 5},
                         {"sigla": "MAT1620", "visto": 5}, {"sigla": "MAT1620", "nombre": {"x": 1}},
                         {"sigla": "MAT1620", "creditos": 2 ** 70, "visto": "2026-12-19"},
-                        {"sigla": "MAT1620", "nombre": "\ud800", "visto": "2026-12-19"}):
+                        {"sigla": "MAT1620", "nombre": "\ud800", "visto": "2026-12-19"},
+                        # Una fecha futura le ganaría para siempre a lo que se lea en vivo.
+                        {"sigla": "MAT1620", "requisitos": "futuro", "visto": "2099-01-01"},
+                        {"sigla": "MAT1620", "requisitos": "futuro", "visto": "20991231"},
+                        {"sigla": "MAT1620", "requisitos": "futuro", "actualizado": "2099-01-01"}):
                 f.write(json.dumps(bad) + "\n")
             f.write('{"sigla": "MAT1620", "visto": "2026-12-19", "x": ' + "[" * 100_000 + "]" * 100_000 + "}\n")
             f.write(json.dumps({"sigla": "MAT1620", "nombre": "x" * 2_000_000, "visto": "2026-12-19"}) + "\n")
@@ -392,7 +396,11 @@ class ProgramCacheTest(unittest.TestCase):
 
     def test_a_newer_seed_program_beats_an_older_saved_one(self):
         cache, directory = _fresh_cache()
-        cache.save_program("MAT1610", "viejo", "2026-10-01")  # antes que la foto (2026-12-01)
+        # Uno más viejo que la foto (2026-12-01) no se guarda; si igual está en el archivo
+        # (otra versión, una receta), al reiniciar gana la foto.
+        self.assertFalse(cache.save_program("MAT1610", "viejo", "2026-10-01"))
+        with (directory / "programas.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"sigla": "MAT1610", "programa": "viejo", "actualizado": "2026-10-01"}) + "\n")
         for compact in (False, True):
             with self.subTest(compact=compact), \
                     mock.patch("bc_scraper.catalog_cache._COMPACT_PROGRAMS", -1 if compact else 10 ** 9):
@@ -458,7 +466,7 @@ class ProgramCacheTest(unittest.TestCase):
         cache, directory = _fresh_cache()
         tomorrow = datetime.date.today() + datetime.timedelta(days=1)
         with (directory / "programas.jsonl").open("a", encoding="utf-8") as f:
-            for i, date in enumerate(("2099-01-01", "2026-99-99", "２０２６-１２-０２",
+            for i, date in enumerate(("2099-01-01", "2026-99-99", "20261202",
                                       (tomorrow + datetime.timedelta(days=1)).isoformat())):
                 f.write(json.dumps({"sigla": f"FUT100{i}", "programa": "x", "actualizado": date}) + "\n")
             f.write(json.dumps({"sigla": "FUT1009", "programa": "ok", "actualizado": tomorrow.isoformat()}) + "\n")
@@ -475,7 +483,9 @@ class ProgramCacheTest(unittest.TestCase):
         cache, _ = _fresh_cache()
         for bad in ({"programa": 5}, {"programa": "x" * 2_000_000}, {"actualizado": 5}, {"sigla": None},
                     {"actualizado": "mañana"}, {"actualizado": "9999-99-99x"}, {"actualizado": "2026-99-99"},
-                    {"actualizado": "２０２６-１２-０２"}, {"actualizado": "2099-01-01"}, {"actualizado": "2026-12-02\n"}):
+                    {"actualizado": "２０２６-１２-０２"}, {"actualizado": "2099-01-01"}, {"actualizado": "2026-12-02\n"},
+                    # desde 3.11 fromisoformat acepta estas, que comparadas como texto le ganarían a todo
+                    {"actualizado": "20991231"}, {"actualizado": "2026-W49-3"}):
             with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
                 cache.save_program(**{"sigla": "MAT1620", "programa": "x", "actualizado": "2026-12-02", **bad})
         self.assertIsNone(cache.program("MAT1620"))

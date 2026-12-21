@@ -120,23 +120,6 @@ def _text(v: Any) -> bool:
         return False
 
 
-def _valid(r: Any) -> bool:
-    """Una línea del overlay que SQLite acepta con los tipos del esquema (una receta puede
-    escribir ese archivo: una línea mal formada se ignora en vez de romper el caché en
-    cada inicio)."""
-    if not isinstance(r, dict) or not _text(r.get("sigla")) or not _text(r.get("visto", "")):
-        return False
-    for k in FIELDS:
-        v = r.get(k)
-        if k in _INT_FIELDS:
-            ok = type(v) is bool or (type(v) is int and -(2 ** 63) <= v < 2 ** 63)
-        else:
-            ok = _text(v)
-        if v is not None and not ok:
-            return False
-    return True
-
-
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -149,6 +132,26 @@ def _past_date(v: str) -> bool:
         return datetime.date.fromisoformat(v) <= datetime.date.today() + datetime.timedelta(days=1)
     except ValueError:
         return False
+
+
+def _valid(r: Any) -> bool:
+    """Una línea del overlay que SQLite acepta con los tipos del esquema (una receta puede
+    escribir ese archivo: una línea mal formada se ignora en vez de romper el caché en
+    cada inicio)."""
+    if not isinstance(r, dict) or not _text(r.get("sigla")):
+        return False
+    # Al reiniciar gana la fecha más nueva (ver _merge): una imposible o futura no entra.
+    if any(r.get(k) is not None and not (_text(r[k]) and _past_date(r[k])) for k in ("visto", "actualizado")):
+        return False
+    for k in FIELDS:
+        v = r.get(k)
+        if k in _INT_FIELDS:
+            ok = type(v) is bool or (type(v) is int and -(2 ** 63) <= v < 2 ** 63)
+        else:
+            ok = _text(v)
+        if v is not None and not ok:
+            return False
+    return True
 
 
 def _valid_program(r: Any) -> bool:
