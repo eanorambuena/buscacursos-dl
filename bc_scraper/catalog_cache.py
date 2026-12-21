@@ -53,12 +53,12 @@ _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _COMPACT_PROGRAMS = 2000  # lo mismo en el de programas (unos 5 mil caracteres por línea)
 PROGRAM_FIELDS = ("sigla", "programa", "actualizado")
 _QUERY_SECONDS = 5.0
-# Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las
-# recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan de unos 55 mil
-# (sin descripción) a unos 160 mil caracteres con la sangría de mcp 2.3 (2.4 no sangra: menos), así
-# que un SELECT * de muchos ramos se corta antes de las 200; con esto la respuesta apunta a quedar dentro
-# del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos llenos de
-# siglas (unos 2,5 caracteres por token).
+# Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las recetas no
+# lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos 58 mil caracteres sin
+# descripción, unos 150 mil con ella y hasta unos 350 mil con las más largas (con la sangría de mcp
+# 2.3; 2.4 no sangra: menos), así que un SELECT * de muchos ramos se corta antes de las 200; con
+# esto la respuesta apunta a quedar dentro del límite por defecto de Claude Code para un MCP (25 mil
+# tokens), aun con textos llenos de siglas (unos 2,5 caracteres por token).
 ANSWER_CHARS = 60_000
 # Tope en bytes (SQLITE_LIMIT_LENGTH) de un texto o blob y de cada registro intermedio que SQLite
 # arma según el plan de la consulta (OP_MakeRecord: p. ej. al ordenar o quitar duplicados); las

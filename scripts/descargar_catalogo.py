@@ -3,7 +3,9 @@
     python scripts/descargar_catalogo.py CARPETA [--hilos 6] [--solo-ramos]
 
 1. Ramos: recorre las siglas por prefijo (`refresh_catalogo.discover`) y guarda
-   CARPETA/ramos/<carácter>.jsonl, un archivo por primer carácter de la sigla.
+   CARPETA/ramos/<carácter>.jsonl, un archivo por primer carácter de la sigla, y
+   CARPETA/ramos/_.jsonl con las siglas con "_" de la foto actual (p. ej. UC_0001), que no
+   se encuentran por prefijo.
 2. Requisitos: lee los de cada ramo que aún no esté en CARPETA/requisitos.jsonl y los agrega
    con la fecha de hoy.
 
@@ -15,6 +17,7 @@ Toma un par de horas (unos 6 ramos por segundo con 6 hilos): conviene hacerlo un
 semestre, al publicar una versión.
 """
 import argparse
+import gzip
 import json
 import sys
 import threading
@@ -23,7 +26,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from bc_scraper.actions.refresh_catalogo import _ALPHABET, discover, requirements  # noqa: E402
+from bc_scraper.actions.refresh_catalogo import _ALPHABET, discover, metadata, requirements  # noqa: E402
+from bc_scraper.scraper.search_catalogo import catalogo_search  # noqa: E402
+
+SEED = Path(__file__).resolve().parent.parent / "bc_scraper" / "data" / "catalogo.jsonl.gz"
 
 _CFG = {"disable-cache": True, "raise-on-challenge": True, "tries": 5}
 
@@ -34,6 +40,13 @@ def _jsonl(path: Path):
             for line in lines:
                 if line.strip():
                     yield json.loads(line)
+
+
+def _jsonl_gz(path: Path):
+    with gzip.open(path, "rt", encoding="utf-8") as lines:
+        for line in lines:
+            if line.strip():
+                yield json.loads(line)
 
 
 def download_ramos(folder: Path) -> list:
@@ -47,7 +60,19 @@ def download_ramos(folder: Path) -> list:
         tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in found), encoding="utf-8")
         tmp.replace(out)  # solo un archivo completo cuenta como hecho
         print(f"ramos {ch}: {len(found)}", flush=True)
-    return sorted({r["sigla"] for ch in _ALPHABET for r in _jsonl(folder / f"{ch}.jsonl")})
+    files = [folder / f"{ch}.jsonl" for ch in _ALPHABET]
+    found = {r["sigla"] for f in files for r in _jsonl(f)}
+    # En Catálogo UC "_" es comodín y no se puede escapar: por prefijos no se llega a UC_0001.
+    # Las siglas con "_" que ya están en la foto se buscan una por una.
+    out = folder / "_.jsonl"
+    if not out.exists():
+        known = (r["sigla"] for r in _jsonl_gz(SEED) if "_" in r["sigla"] and r["sigla"] not in found)
+        extra = [metadata(c) for s in known for c in catalogo_search(_CFG, s) if c["initials"] == s]
+        out.with_suffix(".tmp").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in extra),
+                                           encoding="utf-8")
+        out.with_suffix(".tmp").replace(out)
+        print(f"ramos con _: {len(extra)}", flush=True)
+    return sorted(found | {r["sigla"] for r in _jsonl(out)})
 
 
 def download_requisitos(path: Path, siglas: list, hilos: int) -> None:

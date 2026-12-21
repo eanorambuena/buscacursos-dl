@@ -565,7 +565,7 @@ _CATALOGO_LIST = """<table class="tablesorter"><thead><tr><th>ESCUELA</th><th>SI
 \t\t<td style="text-align:center;">10</td>
 \t\t<td>Vigente</td>
 \t\t<td style="text-align:center;"><p><a href="#mycontent_0"><img src="x.png"></a></p>
-\t\t\t<div style="display:none;"><div id="mycontent_0"><div class="componentheading"><h1>Descripci&oacute;n</h1></div><table class="tablesorter tablesorter-blue"><tr class="ui-widget-content even"><td><strong>Nombre en ingl&eacute;s:</strong> </td><td>&nbsp;&nbsp;<span>ADVANCED COMPUTER PROGRAMMING</span></td></tr><tr class="ui-state-default odd"><td><strong>Descripci&oacute;n:</strong> </td><td>&nbsp;&nbsp;<span>Este curso enseña tecnicas\r\npara programar.  <BR>  Segunda linea.\rTercera.</BR>Cuarta.<br/>Quinta.<BR></span></td></tr></table></div> </div></div></td>
+\t\t\t<div style="display:none;"><div id="mycontent_0"><div class="componentheading"><h1>Descripci&oacute;n</h1></div><table class="tablesorter tablesorter-blue"><tr class="ui-widget-content even"><td><strong>Nombre en ingl&eacute;s:</strong> </td><td>&nbsp;&nbsp;<span>ADVANCED COMPUTER PROGRAMMING</span></td></tr><tr class="ui-state-default odd"><td><strong>Descripci&oacute;n:</strong> </td><td>&nbsp;&nbsp;<span>Este curso enseña tecnicas\r\npara programar.  <BR>  Segunda linea.\rTercera.</BR>Cuarta.<br/>Quinta, la <Comedia> de <Diseño de Informacion>.<BR></span></td></tr></table></div> </div></div></td>
 \t\t<td style="text-align:center;"><a href="index.php?view=requisitos&sigla=IIC2233">r</a></td>
 \t\t<td style="text-align:center;"><a href="index.php?view=programa&sigla=IIC2233">p</a></td>
 \t\t<td ><a href="index.php?view=buscador&sigla=IIC2233">Buscador Cursos</a></td></tr>
@@ -585,7 +585,7 @@ class CatalogoDescriptionTest(unittest.TestCase):
 
     def test_an_unclosed_span_does_not_break_the_following_cells(self):
         from bc_scraper.scraper import search_catalogo
-        broken = _CATALOGO_LIST.replace("Quinta.<BR></span>", "Quinta.<BR>")
+        broken = _CATALOGO_LIST.replace(".<BR></span>", ".<BR>")
         with mock.patch.object(search_catalogo, "post_text", return_value=broken + " " * 1000):
             found = search_catalogo.catalogo_search({}, "X")
         self.assertEqual([(c["initials"], c["credits"]) for c in found], [("IIC2233", 10), ("MAT1610", 10)])
@@ -597,7 +597,7 @@ class CatalogoDescriptionTest(unittest.TestCase):
             found = search_catalogo.catalogo_search({}, "X")
         self.assertEqual([c["initials"] for c in found], ["IIC2233", "MAT1610"])
         self.assertEqual(found[0]["english_name"], "ADVANCED COMPUTER PROGRAMMING")
-        self.assertEqual(found[0]["description"], "Este curso enseña tecnicas\npara programar.\nSegunda linea.\nTercera.\nCuarta.\nQuinta.")
+        self.assertEqual(found[0]["description"], "Este curso enseña tecnicas\npara programar.\nSegunda linea.\nTercera.\nCuarta.\nQuinta, la <Comedia> de <Diseño de Informacion>.")
         self.assertEqual((found[0]["school"], found[0]["credits"], found[0]["relevance"]), ("Ingenieria", 10, "Vigente"))
         self.assertEqual(found[1]["english_name"], "CALCULUS I")
         self.assertNotIn("description", found[1])  # Catálogo UC no la tiene: no se inventa una vacía
@@ -619,7 +619,7 @@ class CatalogoDescriptionTest(unittest.TestCase):
         self.assertEqual(again.get("MAT1610")["nombre_ingles"], "CALCULUS I")
         rows = again.query("SELECT sigla, nombre_ingles, descripcion FROM ramos WHERE descripcion LIKE '%tecnicas%'", 5)
         self.assertEqual(rows["filas"], [["IIC2233", "ADVANCED COMPUTER PROGRAMMING",
-                                          "Este curso enseña tecnicas\npara programar.\nSegunda linea.\nTercera.\nCuarta.\nQuinta."]])
+                                          "Este curso enseña tecnicas\npara programar.\nSegunda linea.\nTercera.\nCuarta.\nQuinta, la <Comedia> de <Diseño de Informacion>."]])
 
     def test_obtener_requisitos_includes_them_and_buscar_en_catalogo_stays_short(self):
         from bc_scraper.scraper import search_catalogo
@@ -1917,6 +1917,35 @@ class UpdaterTest(unittest.TestCase):
             updater.mark_broken(copy, "no arranca con otras dependencias")
             self.assertIsNone(updater.installed())
         self.assertEqual(updater.installed(), copy)
+
+
+class DescargarCatalogoTest(unittest.TestCase):
+    def test_siglas_with_underscore_from_the_seed_are_fetched_one_by_one(self):
+        import gzip
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("descargar_catalogo", ROOT / "scripts" / "descargar_catalogo.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        seed = tmp / "seed.jsonl.gz"
+        with gzip.open(seed, "wt", encoding="utf-8") as out:
+            for sigla in ("IIC2233", "UC_0001"):
+                out.write(json.dumps({"sigla": sigla}) + "\n")
+        course = {"initials": "UC_0001", "name": "Voces", "credits": 10, "school": "AU", "level": "PR",
+                  "relevance": "Vigente", "english_name": "VOICES"}
+        other = {**course, "initials": "UCX0001"}  # "_" es comodín en Catálogo UC
+        found = {"I": [{"sigla": "IIC2233"}]}
+        with mock.patch.object(script, "SEED", seed), \
+                mock.patch.object(script, "discover", lambda cfg, ch: found.get(ch, [])), \
+                mock.patch.object(script, "catalogo_search", return_value=[other, course]) as search:
+            siglas = script.download_ramos(tmp / "ramos")
+            self.assertEqual(siglas, ["IIC2233", "UC_0001"])
+            self.assertEqual(search.call_args.args[1], "UC_0001")
+            self.assertEqual([r["nombre_ingles"] for r in script._jsonl(tmp / "ramos" / "_.jsonl")], ["VOICES"])
+            # Una segunda vuelta sigue donde quedó: no vuelve a buscar.
+            self.assertEqual(script.download_ramos(tmp / "ramos"), ["IIC2233", "UC_0001"])
+            self.assertEqual(search.call_count, 1)
 
 
 if __name__ == "__main__":

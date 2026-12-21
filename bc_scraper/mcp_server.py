@@ -436,7 +436,7 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   que cortan la consulta con un `aviso` o hacen que la función que armaría el valor devuelva NULL, como
   printf; leer cada fila pide el GIL, así que con otro hilo de la receta ocupado una consulta de muchas
   filas puede pasar del plazo). Crea la caché una vez
-  (cache = CatalogCache(), cerca de 1 s: trae también los programas) y úsala para todo; para muchos
+  (cache = CatalogCache(), 1 a 2 s: trae también los programas) y úsala para todo; para muchos
   ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo),
   .upsert([registros]) (ValueError, sin guardar nada del lote, si uno es inválido, p. ej. con
   `actualizado` que no es una fecha AAAA-MM-DD de mañana o antes), .program(sigla) ->

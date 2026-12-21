@@ -44,6 +44,8 @@ class _CatalogoParser(HTMLParser):
             self.value = ""
         elif self.value is not None and tag == "br":
             self.value += "\n"
+        elif self.value is not None:  # Catálogo UC usa <...> como comillas: "la <Comedia> de Dante"
+            self.value += self.get_starttag_text()
 
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
         self.handle_starttag(tag, attrs)  # <BR/>: un salto, no dos (no pasa por handle_endtag)
