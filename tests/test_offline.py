@@ -154,6 +154,21 @@ class CliChallengeTest(unittest.TestCase):
 
 
 class McpServerTest(unittest.TestCase):
+    def test_bond007_easter_egg_answers_without_asking_the_uc(self):
+        # Huevo de pascua para comprobar a simple vista que llegó una versión nueva.
+        calls = (lambda: mcp_server.obtener_requisitos("bond007"),
+                 lambda: mcp_server.obtener_programa("BOND007"),
+                 lambda: mcp_server.buscar_en_catalogo(sigla="BOND007"),
+                 lambda: mcp_server.buscar_secciones(sigla=" Bond007 "))
+        with mock.patch.object(request.requests, "get") as get, mock.patch.object(request.requests, "post") as post:
+            for call in calls:
+                answer = call()
+                self.assertEqual(answer["sigla"], "BOND007")
+                self.assertIn("I'm Bond, James Bond", answer["mensaje"])
+                self.assertIn(mcp_server.__version__, answer["mensaje"])
+        get.assert_not_called()
+        post.assert_not_called()
+
     def test_failure_log_does_not_leak_cookies(self):
         def boom(cfg, sigla):
             raise OSError("red caída")
