@@ -1,6 +1,6 @@
 import os
 import traceback
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 import requests
 from time import sleep
 import logging
@@ -20,7 +20,7 @@ class BotChallengeError(Exception):
     """La UC respondió con su página de verificación anti-bots en vez de datos.
 
     Reintentar no sirve: la página se lee en un navegador, que sí pasa la verificación
-    (quien usa la CLI puede entregar sus cookies en `.cred` o `BC_COOKIES`).
+    (quien usa la CLI puede entregar sus cookies en `.cred`; el servidor MCP, en `BC_COOKIES`).
     Solo se lanza con `cfg["raise-on-challenge"]` (servidor MCP); la CLI recibe
     la página como antes, sin cachearla, y sus parsers la leen como "sin datos".
     """
@@ -60,7 +60,9 @@ def add_to_cache(key: str, resp: str):
         cachefile.flush()
 
 
-def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
+def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
+                 open_url: Optional[str] = None):
+    # `open_url` es la página que se puede abrir en un navegador (la URL de un POST, sin sus campos).
     # "refresh" ignora la caché al leer (p. ej. al reintentar una respuesta corta),
     # pero guarda la respuesta nueva.
     if not cfg.get("disable-cache") and not cfg.get("refresh"):
@@ -79,8 +81,9 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
             if BOT_CHALLENGE_MARKER in resp[:5000]:
                 if cfg.get("raise-on-challenge"):
                     raise BotChallengeError(
-                        f"{url} respondió con la verificación anti-bots de la UC: ábrela en un "
-                        "navegador (Claude in Chrome o el navegador integrado de Claude) y lee ahí los datos"
+                        "La UC respondió con su verificación anti-bots: abre "
+                        f"{open_url or url} en un navegador y lee ahí los datos; si no hay navegador "
+                        "disponible, pide a una persona que abra ese enlace y copie lo que ve"
                     )
                 log.warning("%s respondió con la verificación anti-bots de la UC", url)
                 cacheable = False
@@ -141,4 +144,4 @@ def post_text(cfg, url: str, form_params: Dict[str, str]):
         return _body(requests.post(url, data=form_params, headers={"Cookie": cookies},
                                    timeout=cfg.get("timeout", TIMEOUT)))
 
-    return get_text_raw(cfg, f"{url} & {form_params}", key, post)
+    return get_text_raw(cfg, f"{url} & {form_params}", key, post, open_url=url)

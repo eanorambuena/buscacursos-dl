@@ -252,10 +252,20 @@ class McpServerTest(unittest.TestCase):
 
     def test_challenge_says_the_server_stays_blocked(self):
         # Pasar la verificación en el navegador no desbloquea al servidor (no tiene esas cookies):
-        # Claude no debe volver a intentar la herramienta, sino seguir con el navegador.
+        # Claude no debe reintentar esa consulta, sino leerla en el navegador.
         msg = self._blocked_buscacursos(mcp_server.listar_periodos)
-        self.assertIn("sigue usando el navegador", msg)
+        self.assertIn("Esta consulta seguirá bloqueada aunque el usuario pase la verificación: "
+                      "no la reintentes", msg)
+        self.assertIn("pídele al usuario que la complete en esa pestaña", msg)
+        self.assertIn("los periodos del selector de semestre", msg)
         self.assertIn("te copie", msg)  # sin navegador: qué hace el usuario con el enlace
+
+    def test_challenge_does_not_give_up_on_the_other_tools(self):
+        # A menudo la UC bloquea solo las vacantes (docs/MCP.md): un bloqueo no debe hacer que
+        # Claude deje de usar las otras herramientas de Buscacursos en toda la conversación.
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
+        self.assertNotIn("en esta conversación", msg)
+        self.assertIn("Las otras herramientas de Buscacursos pueden seguir funcionando", msg)
 
     def test_challenge_on_sections_gives_the_exact_page(self):
         msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="iic2233", periodo="2026-1"))
@@ -287,6 +297,11 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("periodos", msg)
         self.assertNotIn("lee ahí los datos", msg)
 
+    def test_challenge_on_quota_falls_back_to_the_nrc_search(self):
+        # El fragmento AJAX de vacantes abierto solo puede verse vacío: se da también la búsqueda.
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
+        self.assertIn("si sale vacía, abre https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026", msg)
+
     def test_challenge_on_quota_gives_the_exact_page(self):
         msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
         self.assertIn("https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc=10026&termcode=2026-1", msg)
@@ -298,8 +313,23 @@ class McpServerTest(unittest.TestCase):
         with mock.patch.object(request.requests, "get", return_value=page), \
                 self.assertRaises(request.BotChallengeError) as ctx:
             request.get_text({"raise-on-challenge": True, "disable-cache": True}, "https://buscacursos.uc.cl/")
-        self.assertIn("Claude in Chrome", str(ctx.exception))
+        # El texto es neutro: también lo ven los scripts de descarga del mantenedor.
+        self.assertIn("abre https://buscacursos.uc.cl/ en un navegador", str(ctx.exception))
+        self.assertIn("copie lo que ve", str(ctx.exception))  # sin navegador
         self.assertNotIn("cookie", str(ctx.exception).lower())
+        self.assertNotIn("Claude", str(ctx.exception))
+        # Qué navegador usar se le dice a Claude en la guía de recetas.
+        self.assertIn("Claude in Chrome", mcp_server._RECETA_HELPERS)
+
+    def test_challenge_error_from_a_post_names_an_openable_page(self):
+        # En un POST (Catálogo UC) la página a abrir es la URL, sin los campos del formulario.
+        page = mock.Mock(status_code=403, text=CHALLENGE)
+        with mock.patch.object(request.requests, "post", return_value=page), \
+                self.assertRaises(request.BotChallengeError) as ctx:
+            request.post_text({"raise-on-challenge": True, "disable-cache": True},
+                              "https://catalogo.uc.cl/index.php?Itemid=378", {"sigla": "IIC2233"})
+        self.assertIn("abre https://catalogo.uc.cl/index.php?Itemid=378 en un navegador", str(ctx.exception))
+        self.assertNotIn("sigla", str(ctx.exception))
 
     def test_no_tool_description_mentions_cookies(self):
         for tool in asyncio.run(mcp_server.server.list_tools()):
@@ -309,6 +339,8 @@ class McpServerTest(unittest.TestCase):
         text = mcp_server.server.instructions
         self.assertIn("verificación anti-bots", text)
         self.assertIn("Claude in Chrome", text)
+        self.assertIn("si no tienes navegador, dale el enlace al usuario", text)
+        self.assertIn("No le pidas cookies", text)
 
     def test_page_urls_match_the_scrapers(self):
         # La página que se le da a Claude es la misma que consulta el scraper.
@@ -328,7 +360,7 @@ class McpServerTest(unittest.TestCase):
 
     def test_catalog_challenge_does_not_ask_for_buscacursos_cookies(self):
         # Catálogo se consulta sin cookies: pegarlas no lo desbloquearía.
-        def blocked(cfg):  # el mismo detalle que arma request.get_text
+        def blocked(cfg):  # un detalle que pida cookies no debe llegar al mensaje de Catálogo
             raise request.BotChallengeError("https://catalogo.uc.cl/ respondió con la verificación anti-bots "
                                             "de la UC; entrega cookies de un navegador que la haya superado")
         with self.assertRaises(ToolError) as ctx:
