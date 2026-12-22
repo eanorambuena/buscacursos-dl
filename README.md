@@ -6,7 +6,7 @@ Un scraper simple basado en la implementación de [ramos-uc](https://github.com/
 
 ## Diferencias con el repo original de kovaxis
 
-Este fork parte del repositorio de [kovaxis / negamartin](https://github.com/negamartin/buscacursos-dl) y agrega funcionalidad incremental. Lo que hay de distinto:
+Este fork parte del [buscacursos-dl original](https://github.com/negamartin/buscacursos-dl) de Martín Andrighetti (kovaxis / negamartin), sobre cuyo trabajo se construye todo este proyecto, y agrega funcionalidad incremental. Lo que hay de distinto:
 
 - **Nuevo modo `siglascatalogo`**: un tercer modo de scraping (además de `buscacursos` y `catalogo`) que extrae **solo las siglas** de los cursos del catálogo UC, junto con sus datos básicos (`name`, `credits`, `school`, `relevance`). Al omitir el fetch de programas (`program`) y requisitos (`req`, `conn`, `restr`, `equiv`) por curso, es **mucho más rápido** que el modo `catalogo` completo: hace únicamente los POST requests de búsqueda del catálogo en vez de los ~2 requests individuales por curso.
 
