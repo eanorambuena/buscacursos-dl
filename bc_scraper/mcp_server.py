@@ -163,6 +163,15 @@ def listar_periodos() -> List[Dict[str, Any]]:
     return _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
 
 
+def _bond(sigla: str) -> Optional[Dict[str, Any]]:
+    """Huevo de pascua: BOND007 muestra a simple vista que llegó esta versión."""
+    if sigla != "BOND007":
+        return None
+    origin = ("llegó con la actualización automática" if updater._running_copy()
+              else "es el código que vino instalado, no uno bajado por la actualización automática")
+    return {"sigla": sigla, "mensaje": f"I'm Bond, James Bond. 🍸 (buscacursos-uc {__version__}: {origin})"}
+
+
 @server.tool(title="Buscar secciones en Buscacursos", annotations=_READ_ONLY)
 def buscar_secciones(
     sigla: str = "",
@@ -189,6 +198,10 @@ def buscar_secciones(
         query = _code(sigla, "sigla", _SIGLA, "IIC2233 o el prefijo IIC22")
     limite = _limit(limite)
     explicit_period = bool(periodo and periodo.strip())
+    if not by_nrc and (egg := _bond(query)):
+        if explicit_period:
+            _code(periodo, "periodo", _PERIODO, "2026-1")  # se valida igual, sin consultar a la UC
+        return egg
     target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
     periodo = _period(periodo, f"las secciones {target}: búscalas en el semestre actual")
     page = search_url(query, periodo, by_nrc)
@@ -262,6 +275,8 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
     sigla = _code(sigla, "sigla", _SIGLA, "IIC22") if sigla.strip() else ""
     if len(nombre.strip()) > 200:  # ningún ramo tiene un nombre de más de 100 caracteres
         raise ToolError("`nombre` es demasiado largo (máx. 200 caracteres): usa unas pocas palabras del nombre.")
+    if (egg := _bond(sigla)):
+        return egg
     limite = _limit(limite)
     try:
         found = _scrape(catalogo_search, _CATALOG, sigla, nombre.strip())
@@ -325,6 +340,8 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
     caché. Para saber qué ramos piden un ramo usa `consultar_catalogo`.
     """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
+    if (egg := _bond(sigla)):
+        return egg
     cached = _cache().get(sigla)
     keys = ("requisitos", "relacion", "restricciones", "equivalencias")
     try:
@@ -577,6 +594,8 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
     siempre sin tilde. Para buscar entre todos los programas usa `consultar_catalogo`.
     """
     sigla = _code(sigla, "sigla", _SIGLA, "IIC2233")
+    if (egg := _bond(sigla)):
+        return egg
     cached = _cache().program(sigla)
     try:
         # Con una copia guardada, quien pregunta no espera reintentos: un intento corto.

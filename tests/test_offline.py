@@ -154,6 +154,44 @@ class CliChallengeTest(unittest.TestCase):
 
 
 class McpServerTest(unittest.TestCase):
+    def test_bond007_easter_egg_answers_without_asking_the_uc(self):
+        # Huevo de pascua para comprobar a simple vista que llegó una versión nueva.
+        calls = (lambda: mcp_server.obtener_requisitos("bond007"),
+                 lambda: mcp_server.obtener_programa("BOND007"),
+                 lambda: mcp_server.buscar_en_catalogo(sigla="BOND007"),
+                 lambda: mcp_server.buscar_secciones(sigla=" Bond007 "))
+        with mock.patch.object(request.requests, "get") as get, mock.patch.object(request.requests, "post") as post:
+            for call in calls:
+                answer = call()
+                self.assertEqual(answer["sigla"], "BOND007")
+                self.assertIn("I'm Bond, James Bond", answer["mensaje"])
+                self.assertIn(mcp_server.__version__, answer["mensaje"])
+        get.assert_not_called()
+        post.assert_not_called()
+
+    def test_bond007_says_where_the_running_code_came_from(self):
+        # Solo dice que la actualización automática funcionó si corre la copia que bajó el actualizador.
+        from pathlib import Path
+        with mock.patch.object(mcp_server.updater, "_running_copy", return_value=Path("/c/codigo/0.3.2")):
+            self.assertIn("llegó con la actualización automática", mcp_server.obtener_requisitos("BOND007")["mensaje"])
+        with mock.patch.object(mcp_server.updater, "_running_copy", return_value=None):
+            msg = mcp_server.obtener_requisitos("BOND007")["mensaje"]
+        self.assertIn("vino instalado", msg)
+        self.assertNotIn("funcionó", msg)
+
+    def test_bond007_does_not_hide_real_siglas(self):
+        # Solo la sigla exacta: un prefijo o una sigla más larga se buscan como siempre.
+        for sigla in ("BOND", "BOND00", "BOND0071", "IIC2233"):
+            self.assertIsNone(mcp_server._bond(sigla), sigla)
+        with self.assertRaises(ToolError):  # un NRC es numérico: BOND007 no pasa la validación
+            mcp_server.buscar_secciones(nrc="BOND007")
+
+    def test_bond007_still_validates_the_other_arguments(self):
+        for call in (lambda: mcp_server.buscar_secciones(sigla="BOND007", periodo="basura"),
+                     lambda: mcp_server.buscar_en_catalogo(sigla="BOND007", nombre="x" * 300)):
+            with self.assertRaises(ToolError):
+                call()
+
     def test_failure_log_does_not_leak_cookies(self):
         def boom(cfg, sigla):
             raise OSError("red caída")
