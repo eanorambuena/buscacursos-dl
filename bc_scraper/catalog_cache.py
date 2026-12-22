@@ -53,18 +53,19 @@ _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _COMPACT_PROGRAMS = 2000  # lo mismo en el de programas (unos 5 mil caracteres por línea)
 PROGRAM_FIELDS = ("sigla", "programa", "actualizado")
 _QUERY_SECONDS = 5.0
-# Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las
-# recetas no lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos 45 mil
-# con la sangría de mcp 2.3 (2.4 no sangra: menos); con esto la respuesta apunta a quedar dentro
-# del límite por defecto de Claude Code para un MCP (25 mil tokens), aun con textos llenos de
-# siglas (unos 2,5 caracteres por token).
+# Tope de las filas que una herramienta MCP devuelve, en JSON como lo manda el SDK (las recetas no
+# lo usan: reciben todo). 200 filas de todas las columnas de ramos ocupan unos 58 mil caracteres sin
+# descripción, unos 150 mil con ella y hasta unos 350 mil con las más largas (con la sangría de mcp
+# 2.3; 2.4 no sangra: menos), así que un SELECT * de muchos ramos se corta antes de las 200; con
+# esto la respuesta apunta a quedar dentro del límite por defecto de Claude Code para un MCP (25 mil
+# tokens), aun con textos llenos de siglas (unos 2,5 caracteres por token).
 ANSWER_CHARS = 60_000
 # Tope en bytes (SQLITE_LIMIT_LENGTH) de un texto o blob y de cada registro intermedio que SQLite
 # arma según el plan de la consulta (OP_MakeRecord: p. ej. al ordenar o quitar duplicados); las
 # filas que devuelve tal cual (OP_ResultRow) no pasan por ese control.
 _MAX_TEXT = 10_000_000
-_MAX_COLUMNS = 64  # ramos tiene 11 columnas; un SELECT * de las cuatro unidas USING (sigla), 16
-# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 100 MB, casi todo
+_MAX_COLUMNS = 64  # ramos tiene 13 columnas; un SELECT * de las cuatro unidas USING (sigla), 18
+# Tope de la memoria de SQLite en el servidor MCP (el catálogo cargado usa unos 105 MB, casi todo
 # programas: cabe ordenarlos todos una vez). Junto con temp_store=MEMORY, un ORDER BY o GROUP BY
 # enorme se detiene en vez de llenar la memoria o escribir GB en archivos temporales. Vale para
 # todo el proceso, así que no lo pone cada caché.
@@ -73,7 +74,7 @@ _VALUE_TOO_BIG = ("Un valor de la consulta, o un registro intermedio que SQLite 
                   f"ordenar o quitar duplicados), pasaba del tope de SQLite ({_MAX_TEXT // 1_000_000} MB desde "
                   "Python 3.11) y se detuvo: el catálogo entero ocupa menos, revisa la consulta.")
 _TOO_MUCH_MEMORY = ("La consulta se quedó sin memoria y se detuvo: el catálogo entero, con sus programas, "
-                    "ocupa unos 100 MB; revisa la consulta.")
+                    "ocupa unos 105 MB; revisa la consulta.")
 _READ_ONLY = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
 
 

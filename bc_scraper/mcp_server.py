@@ -339,9 +339,11 @@ def consultar_catalogo(sql: str, limite: int = 100) -> Dict[str, Any]:
       restricciones, equivalencias, actualizado, nombre_ingles, descripcion). `vigente` es
       1/0; los textos sin requisitos dicen 'No tiene'; `actualizado` es la fecha
       (AAAA-MM-DD) en que se leyeron los requisitos de ese ramo; `descripcion` es la
-      descripción breve de Catálogo UC (NULL si no tiene; el detalle está en `programas`).
-      Los nombres suelen venir sin tildes: compara con
-      sin_tildes(nombre) LIKE '%' || sin_tildes('programación') || '%'.
+      descripción breve de Catálogo UC (NULL si Catálogo UC nunca le mostró una; el detalle está en `programas`;
+      hasta unos 3.600 caracteres: no la pidas, ni SELECT *, para muchos ramos a la vez).
+      Los nombres y las descripciones vienen sin tildes (la ñ sí está): compara con
+      sin_tildes(nombre) LIKE '%' || sin_tildes('programación') || '%' (igual con
+      descripcion o nombre_ingles).
     - requisitos(sigla, requiere, correquisito): una fila por sigla mencionada en los
       requisitos de `sigla` (correquisito = 1 si lleva '(c)'). Sirve para la pregunta
       inversa, p. ej. qué ramos vigentes piden MAT1610:
@@ -434,7 +436,7 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   que cortan la consulta con un `aviso` o hacen que la función que armaría el valor devuelva NULL, como
   printf; leer cada fila pide el GIL, así que con otro hilo de la receta ocupado una consulta de muchas
   filas puede pasar del plazo). Crea la caché una vez
-  (cache = CatalogCache(), cerca de 1 s: trae también los programas) y úsala para todo; para muchos
+  (cache = CatalogCache(), 1 a 2 s: trae también los programas) y úsala para todo; para muchos
   ramos, una consulta con IN o JOIN en vez de una por ramo. También .get(sigla), .siglas(prefijo),
   .upsert([registros]) (ValueError, sin guardar nada del lote, si uno es inválido, p. ej. con
   `actualizado` que no es una fecha AAAA-MM-DD de mañana o antes), .program(sigla) ->
