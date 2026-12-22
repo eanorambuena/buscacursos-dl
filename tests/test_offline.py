@@ -169,6 +169,22 @@ class McpServerTest(unittest.TestCase):
         get.assert_not_called()
         post.assert_not_called()
 
+    def test_bond007_says_where_the_running_code_came_from(self):
+        # Solo dice que la actualización automática funcionó si corre la copia que bajó el actualizador.
+        from pathlib import Path
+        with mock.patch.object(mcp_server.updater, "_running_copy", return_value=Path("/c/codigo/0.3.2")):
+            self.assertIn("llegó con la actualización automática", mcp_server.obtener_requisitos("BOND007")["mensaje"])
+        with mock.patch.object(mcp_server.updater, "_running_copy", return_value=None):
+            msg = mcp_server.obtener_requisitos("BOND007")["mensaje"]
+        self.assertIn("vino instalado", msg)
+        self.assertNotIn("funcionó", msg)
+
+    def test_bond007_still_validates_the_other_arguments(self):
+        for call in (lambda: mcp_server.buscar_secciones(sigla="BOND007", periodo="basura"),
+                     lambda: mcp_server.buscar_en_catalogo(sigla="BOND007", nombre="x" * 300)):
+            with self.assertRaises(ToolError):
+                call()
+
     def test_failure_log_does_not_leak_cookies(self):
         def boom(cfg, sigla):
             raise OSError("red caída")
