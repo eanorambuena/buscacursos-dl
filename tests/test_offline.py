@@ -226,14 +226,16 @@ class McpServerTest(unittest.TestCase):
         self.assertTrue(mcp_server._CATALOG["raise-on-challenge"])
         self.assertTrue(mcp_server._LIVE["raise-on-challenge"])
 
-    def _blocked_buscacursos(self, call):
-        """Error de una herramienta cuando Buscacursos pide su verificación anti-bots."""
-        def blocked(cfg, *args):  # el mismo detalle que arma request.get_text
-            raise request.BotChallengeError("https://buscacursos.uc.cl/ respondió con la verificación anti-bots "
-                                            "de la UC; entrega cookies de un navegador que la haya superado")
-        with mock.patch.object(mcp_server, "bc_periods", blocked), \
-                mock.patch.object(mcp_server, "bc_search", blocked), \
-                mock.patch.object(mcp_server, "banner_quota", blocked), \
+    def _blocked_buscacursos(self, call, **patches):
+        """Error de una herramienta cuando Buscacursos responde con su verificación anti-bots.
+
+        La página llega por `requests`, así que el error es el que arman `request.get_text` y
+        los scrapers de verdad, con las URLs que consultan.
+        """
+        page = mock.Mock(status_code=403, text=CHALLENGE)
+        with mock.patch.object(request.requests, "get", return_value=page), \
+                mock.patch.object(request.requests, "post", return_value=page), \
+                mock.patch.multiple(mcp_server, **patches) if patches else mock.patch.dict({}), \
                 self.assertRaises(ToolError) as ctx:
             call()
         return str(ctx.exception)
@@ -248,24 +250,60 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("https://buscacursos.uc.cl/", msg)
         self.assertNotIn("cookie", msg.lower())
 
+    def test_challenge_says_the_server_stays_blocked(self):
+        # Pasar la verificación en el navegador no desbloquea al servidor (no tiene esas cookies):
+        # Claude no debe volver a intentar la herramienta, sino seguir con el navegador.
+        msg = self._blocked_buscacursos(mcp_server.listar_periodos)
+        self.assertIn("sigue usando el navegador", msg)
+        self.assertIn("te copie", msg)  # sin navegador: qué hace el usuario con el enlace
+
     def test_challenge_on_sections_gives_the_exact_page(self):
         msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="iic2233", periodo="2026-1"))
         self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233", msg)
+        self.assertIn("las secciones de la sigla IIC2233", msg)
+        self.assertNotIn("cookie", msg.lower())
         msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(nrc="10026", periodo="2026-1"))
         self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026", msg)
-        self.assertIn("NRC 10026", msg)
+        self.assertIn("las secciones del NRC 10026", msg)
         self.assertNotIn("cookie", msg.lower())
 
     def test_challenge_without_period_says_what_to_search(self):
         # Sin periodo no se puede armar la URL de la búsqueda: se abre el buscador y se busca ahí.
         msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233"))
-        self.assertIn("https://buscacursos.uc.cl/", msg)
-        self.assertIn("IIC2233", msg)
+        self.assertIn("Abre https://buscacursos.uc.cl/ ", msg)
+        self.assertIn("las secciones de la sigla IIC2233", msg)
+        self.assertIn("semestre actual", msg)
+        self.assertNotIn("cookie", msg.lower())
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026"))
+        self.assertIn("Abre https://buscacursos.uc.cl/ ", msg)
+        self.assertIn("NRC 10026", msg)
+        self.assertIn("semestre actual", msg)
+
+    def test_challenge_after_empty_search_says_what_to_read(self):
+        # La búsqueda no trajo secciones y la consulta de periodos que sigue es la bloqueada.
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1"),
+                                        bc_search=mock.Mock(return_value=[]))
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233", msg)
+        self.assertIn("periodos", msg)
+        self.assertNotIn("lee ahí los datos", msg)
 
     def test_challenge_on_quota_gives_the_exact_page(self):
         msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
         self.assertIn("https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc=10026&termcode=2026-1", msg)
         self.assertNotIn("cookie", msg.lower())
+
+    def test_challenge_error_from_recipes_points_to_the_browser(self):
+        # Las recetas ven el BotChallengeError tal cual: tampoco debe pedir cookies.
+        page = mock.Mock(status_code=403, text=CHALLENGE)
+        with mock.patch.object(request.requests, "get", return_value=page), \
+                self.assertRaises(request.BotChallengeError) as ctx:
+            request.get_text({"raise-on-challenge": True, "disable-cache": True}, "https://buscacursos.uc.cl/")
+        self.assertIn("Claude in Chrome", str(ctx.exception))
+        self.assertNotIn("cookie", str(ctx.exception).lower())
+
+    def test_no_tool_description_mentions_cookies(self):
+        for tool in asyncio.run(mcp_server.server.list_tools()):
+            self.assertNotIn("cookie", (tool.description or "").lower(), tool.name)
 
     def test_instructions_tell_claude_to_use_the_browser_when_blocked(self):
         text = mcp_server.server.instructions

@@ -88,7 +88,7 @@ server = MCPServer(
         "`obtener_programa` ya consultan el Catálogo en vivo y actualizan el caché. "
         "Si ninguna herramienta responde la pregunta, escribe una receta: un script Python que use "
         "buscacursos-dl (ver `ejecutar_receta`); revisa antes `listar_recetas` por si ya existe una. "
-        "Si Buscacursos pide su verificación anti-bots, el error trae la página exacta: ábrela con el "
+        "Si Buscacursos pide su verificación anti-bots, el error dice qué página abrir: ábrela con el "
         "navegador que tengas (Claude in Chrome o el navegador integrado de Claude) y lee los datos "
         "ahí; si no tienes navegador, dale el enlace al usuario. No le pidas cookies."
     ),
@@ -108,14 +108,16 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
         if any(cfg is c for c in (_CATALOG, _REVALIDATE)):  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
             raise ToolError(
                 "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
-                "Reintenta en unos minutos."  # el detalle de `err` habla de cookies
+                "Reintenta en unos minutos."  # el detalle de `err` es para Buscacursos
             ) from err
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
             f"datos. Abre {page} con el navegador que tengas (Claude in Chrome o el navegador "
             f"integrado de Claude) y lee ahí {what}. Si la página muestra la verificación, pídele "
-            "al usuario que la complete en esa pestaña y vuelve a leerla. Si no tienes navegador, "
-            "dale ese enlace al usuario para que lo abra."  # el detalle de `err` habla de cookies
+            "al usuario que la complete en esa pestaña y vuelve a leerla. Esta herramienta seguirá "
+            "bloqueada aunque el usuario pase la verificación: no la reintentes y sigue usando el "
+            "navegador para Buscacursos en esta conversación. Si no tienes navegador, dale ese enlace "
+            "al usuario y pídele que lo abra y te copie lo que ve."
         ) from err
     except Exception as err:
         # `cfg` no se registra: contiene las cookies del usuario.
@@ -144,7 +146,8 @@ def _current_period(what: str = "el periodo actual (el semestre elegido en el bu
     return current["periodo"]
 
 
-def _period(periodo: Optional[str], what: str = "los datos") -> str:
+def _period(periodo: Optional[str], what: str) -> str:
+    """El periodo indicado o, si no hay, el actual; `what` es lo que habría que leer en el navegador."""
     if periodo is None or not periodo.strip():
         return _current_period(what)
     return _code(periodo, "periodo", _PERIODO, "2026-1")
@@ -185,10 +188,10 @@ def buscar_secciones(
         query = _code(sigla, "sigla", _SIGLA, "IIC2233 o el prefijo IIC22")
     limite = _limit(limite)
     explicit_period = bool(periodo and periodo.strip())
-    field = "NRC" if by_nrc else "sigla"
-    periodo = _period(periodo, f"las secciones del {field} {query}: búscalo en el semestre actual")
-    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=search_url(query, periodo, by_nrc),
-                    what=f"las secciones del {field} {query}")
+    target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
+    periodo = _period(periodo, f"las secciones {target}: búscalas en el semestre actual")
+    page = search_url(query, periodo, by_nrc)
+    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=page, what=f"las secciones {target}")
 
     courses: Dict[str, dict] = {}
     for c in found[:limite]:
@@ -210,7 +213,10 @@ def buscar_secciones(
     }
     if not found:
         # Si el periodo se tomó de Buscacursos ya es válido; si lo dio el modelo, puede ser antiguo.
-        valid = [p["periodo"] for p in _scrape(bc_periods, _LIVE)] if explicit_period else [periodo]
+        valid = ([p["periodo"] for p in _scrape(
+            bc_periods, _LIVE, page=page,
+            what=f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)",
+        )] if explicit_period else [periodo])
         if periodo not in valid:
             raise ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
         result["aviso"] = (f"Sin secciones para '{query}' en {periodo}. El ramo puede no dictarse ese "
@@ -466,7 +472,7 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   teachers, campus, credits, total_quota, available_quota, school, format, schedule, ...}];
   from bc_scraper.actions.collect import build_section: build_section(s, {})["schedule"] da el
   horario como {dia+modulo: [tipo, sala]}.
-- from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) (suele pedir cookies).
+- from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) (Buscacursos suele pedir su verificación anti-bots: si da BotChallengeError, abre en el navegador la página que nombra el error).
 - from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
   listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
   = discover(cfg, prefijo), listos para upsert.

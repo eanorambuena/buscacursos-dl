@@ -20,7 +20,7 @@
     "bc_cookies": {
       "type": "string",
       "title": "Cookies de Buscacursos (opcional)",
-      "description": "Opcional, para usuarios avanzados: cookies de un navegador que pasó la verificación anti-bots de buscacursos.uc.cl. Déjalo vacío: si Buscacursos pide la verificación, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado).",
+      "description": "Opcional, para usuarios avanzados: cookies de un navegador que pasó la verificación anti-bots de buscacursos.uc.cl. Déjalo vacío: si Buscacursos pide la verificación, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado). Si Claude no tiene navegador, te da el enlace.",
       "sensitive": true,
       "default": ""
     }

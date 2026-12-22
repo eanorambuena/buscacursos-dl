@@ -4,7 +4,7 @@
   "display_name": "Buscacursos UC",
   "version": "0.3.1",
   "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.",
-  "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Si buscacursos.uc.cl pide su verificación anti-bots, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado) y lee los datos ahí: no hace falta copiar cookies.",
+  "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Si buscacursos.uc.cl pide su verificación anti-bots, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado) y lee los datos ahí; si no tiene navegador, te da el enlace. No hace falta copiar cookies.",
   "author": {
     "name": "eanorambuena",
     "url": "https://github.com/eanorambuena"
@@ -45,7 +45,7 @@
     "bc_cookies": {
       "type": "string",
       "title": "Cookies de Buscacursos (opcional)",
-      "description": "Opcional, para usuarios avanzados: cookies de un navegador que pasó la verificación anti-bots de buscacursos.uc.cl. Déjalo vacío: si Buscacursos pide la verificación, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado).",
+      "description": "Opcional, para usuarios avanzados: cookies de un navegador que pasó la verificación anti-bots de buscacursos.uc.cl. Déjalo vacío: si Buscacursos pide la verificación, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado). Si Claude no tiene navegador, te da el enlace.",
       "sensitive": true,
       "required": false,
       "default": ""

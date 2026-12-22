@@ -19,8 +19,8 @@ BOT_CHALLENGE_MARKER = "Verificación de Seguridad"
 class BotChallengeError(Exception):
     """La UC respondió con su página de verificación anti-bots en vez de datos.
 
-    Reintentar no sirve: hace falta enviar cookies de una sesión de navegador
-    que ya pasó la verificación (archivo `.cred` o variable `BC_COOKIES`).
+    Reintentar no sirve: la página se lee en un navegador, que sí pasa la verificación
+    (quien usa la CLI puede entregar sus cookies en `.cred` o `BC_COOKIES`).
     Solo se lanza con `cfg["raise-on-challenge"]` (servidor MCP); la CLI recibe
     la página como antes, sin cachearla, y sus parsers la leen como "sin datos".
     """
@@ -79,8 +79,8 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str]):
             if BOT_CHALLENGE_MARKER in resp[:5000]:
                 if cfg.get("raise-on-challenge"):
                     raise BotChallengeError(
-                        f"{url} respondió con la verificación anti-bots de la UC; "
-                        "entrega cookies de un navegador que la haya superado"
+                        f"{url} respondió con la verificación anti-bots de la UC: ábrela en un "
+                        "navegador (Claude in Chrome o el navegador integrado de Claude) y lee ahí los datos"
                     )
                 log.warning("%s respondió con la verificación anti-bots de la UC", url)
                 cacheable = False
