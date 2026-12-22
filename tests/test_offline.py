@@ -179,6 +179,13 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("vino instalado", msg)
         self.assertNotIn("funcionó", msg)
 
+    def test_bond007_does_not_hide_real_siglas(self):
+        # Solo la sigla exacta: un prefijo o una sigla más larga se buscan como siempre.
+        for sigla in ("BOND", "BOND00", "BOND0071", "IIC2233"):
+            self.assertIsNone(mcp_server._bond(sigla), sigla)
+        with self.assertRaises(ToolError):  # un NRC es numérico: BOND007 no pasa la validación
+            mcp_server.buscar_secciones(nrc="BOND007")
+
     def test_bond007_still_validates_the_other_arguments(self):
         for call in (lambda: mcp_server.buscar_secciones(sigla="BOND007", periodo="basura"),
                      lambda: mcp_server.buscar_en_catalogo(sigla="BOND007", nombre="x" * 300)):
