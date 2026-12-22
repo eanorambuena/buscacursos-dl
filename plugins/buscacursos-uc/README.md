@@ -41,7 +41,6 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 - **Internet** hacia `github.com`, `pypi.org` y `*.uc.cl` (la primera vez también hacia los servidores de descarga de Python). Una red que bloquee esos sitios lo impide.
 - **El chat de claude.ai en el navegador o el celular** no puede ejecutar programas en tu computador. Ahí hace falta una versión alojada en internet (conector remoto), ver [docs/MCP.md](../../docs/MCP.md).
 - **Organizaciones (Team/Enterprise)**: un administrador puede bloquear extensiones, conectores o marketplaces propios.
-- **Vacantes por escuela**: necesitan cookies (ver abajo).
 
 ## Herramientas
 
@@ -56,12 +55,12 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 | `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts que Claude escribe con buscacursos-dl para preguntas nuevas; tienen límites (solo sitios `*.uc.cl`, escriben solo en su carpeta de salidas) contra descuidos, no contra código hecho para escapar: Claude pide confirmación antes de correrlos, léelos antes de aceptar. |
 | `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
 | `obtener_programa` | Texto del programa del curso, leído en vivo (si Catálogo UC no responde, el guardado en el caché, con su fecha). |
-| `obtener_vacantes` | Vacantes de una sección por escuela (necesita cookies, ver abajo). |
+| `obtener_vacantes` | Vacantes de una sección por escuela. |
 
 ## Actualizaciones
 
 No hace falta reinstalar. Una vez al día el servidor revisa si `main` tiene una versión mayor; si la hay, baja solo el paquete, comprueba que arranque y la usa desde el siguiente inicio de Claude (o tras `/mcp` → **Reconnect**). Para revisar en el momento usa `/actualizar-buscacursos` o pídele a Claude "actualiza buscacursos". `BC_AUTOUPDATE=0` lo desactiva.
 
-## Cookies (opcional)
+## Verificación anti-bots
 
-El desglose de vacantes por escuela está detrás de una verificación anti-bots de la UC. Si lo necesitas, abre buscacursos.uc.cl en tu navegador, copia sus cookies y guárdalas en la opción **"Cookies de Buscacursos"** (la extensión y el plugin la piden al instalar y la guardan como dato sensible). El resto de las herramientas funciona sin cookies. Esta parte no se ha probado con cookies reales: si la UC ata la verificación al navegador (por ejemplo, a su User-Agent), copiar las cookies podría no bastar.
+Si Buscacursos le pide su verificación anti-bots a tu computador, Claude abre en tu navegador (Claude in Chrome o el navegador integrado de Claude) la página de Buscacursos que corresponde, o el buscador si no sabe el semestre, y lee los datos ahí; si la página muestra la verificación, la completas tú en esa pestaña. Si no tiene navegador, te da el enlace. No hace falta copiar cookies. Si sabes hacerlo y prefieres no usar el navegador, puedes guardar las cookies de un navegador que pasó la verificación en la opción **"Cookies de Buscacursos"** (opcional; esto no se ha probado con cookies reales y puede no bastar si la UC ata la verificación al navegador).

@@ -16,7 +16,7 @@ Problemas encontrados al probar en vivo (diciembre 2026):
 
 | Problema | Efecto | Estado |
 |---|---|---|
-| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta en `get_text_raw`: nunca se cachea y se ignora si ya estaba en una caché antigua. El servidor MCP (`raise-on-challenge`) responde con `BotChallengeError` al primer intento; la CLI recibe la página como antes y sus parsers la leen como "sin datos" (p. ej. `quota: {}`), así que su salida no cambia en ningún modo |
+| El endpoint de vacantes (`informacionVacReserva.ajax.php`) responde con una página "Verificación de Seguridad" | Antes: 10 reintentos inútiles y la página guardada en `.requestcache` como si fueran datos | Se detecta en `get_text_raw`: nunca se cachea y se ignora si ya estaba en una caché antigua. El servidor MCP (`raise-on-challenge`) responde con `BotChallengeError` al primer intento y la herramienta le dice a Claude qué página abrir en el navegador del usuario (Claude in Chrome o el navegador integrado), que sí pasa la verificación, y qué leer ahí; si Claude no tiene navegador, le da el enlace al usuario; la CLI recibe la página como antes y sus parsers la leen como "sin datos" (p. ej. `quota: {}`), así que su salida no cambia en ningún modo |
 | `requests` sin `timeout` | Un socket colgado bloqueaba el scraper para siempre | `timeout=30` (configurable con `cfg["timeout"]`) |
 | Errores 5xx y respuestas cortas ("too many requests") quedaban en la caché | El reintento de 5 s leía la misma respuesta mala desde la caché | Los 5xx se reintentan sin cachearse; los 4xx se entregan como antes pero no se cachean; el reintento por respuesta corta ignora la caché (`refresh`) |
 | `log.log("retrying...")` sin nivel | `TypeError` dentro del manejador de errores | `log.info` |
@@ -100,9 +100,9 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - `buscar_en_catalogo`, `obtener_requisitos("IIC2233")` (`IIC1103 o IIC1102`, equivalencia `(IIC1222)`) y `obtener_programa` → OK.
 - `obtener_requisitos("ZZZ9999")` → error "no existe en Catálogo UC"; `obtener_programa("ZZZ9999")` → error "no tiene programa".
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
-- `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
+- `listar_periodos`, `buscar_secciones` y `obtener_vacantes` ante la verificación anti-bots → error con la página de Buscacursos (la búsqueda o las vacantes del NRC; el buscador si falta el periodo) y qué leer en ella, para que Claude la abra en el navegador del usuario (Claude in Chrome o el navegador integrado), sin pedir cookies.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 150 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 162 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 

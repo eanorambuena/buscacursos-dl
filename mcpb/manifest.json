@@ -4,7 +4,7 @@
   "display_name": "Buscacursos UC",
   "version": "0.3.1",
   "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la UC.",
-  "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Las vacantes por escuela necesitan cookies de un navegador que haya pasado la verificación anti-bots de buscacursos.uc.cl; el resto de las herramientas funciona sin ellas.",
+  "long_description": "Servidor MCP de buscacursos-dl. Claude Desktop instala Python y las dependencias por su cuenta (runtime uv), así que no hay que instalar nada más. Si buscacursos.uc.cl pide su verificación anti-bots, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado) y lee los datos ahí; si no tiene navegador, te da el enlace. No hace falta copiar cookies.",
   "author": {
     "name": "eanorambuena",
     "url": "https://github.com/eanorambuena"
@@ -39,13 +39,13 @@
     {"name": "ejecutar_receta", "description": "Corre una receta con límites (solo sitios de la UC, escribe solo en su carpeta de salidas). Es una barrera contra descuidos, no un aislamiento: revisa el script antes de aceptar."},
     {"name": "actualizar_extension", "description": "Revisa el repositorio y descarga la versión nueva de la extensión, si la hay."},
     {"name": "obtener_programa", "description": "Programa oficial del ramo."},
-    {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa (requiere cookies)."}
+    {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa."}
   ],
   "user_config": {
     "bc_cookies": {
       "type": "string",
       "title": "Cookies de Buscacursos (opcional)",
-      "description": "Solo para consultar vacantes por escuela: cookies de un navegador que abrió buscacursos.uc.cl y pasó su verificación anti-bots. Déjalo vacío para usar el resto de las herramientas.",
+      "description": "Opcional, para usuarios avanzados: cookies de un navegador que pasó la verificación anti-bots de buscacursos.uc.cl. Déjalo vacío: si Buscacursos pide la verificación, Claude abre la página en tu navegador (Claude in Chrome o el navegador integrado). Si Claude no tiene navegador, te da el enlace.",
       "sensitive": true,
       "required": false,
       "default": ""

@@ -46,9 +46,14 @@ class BannerParser(HTMLParser):
                 self.quota[key] = int(data)
 
 
+def quota_url(nrc: str, period: str) -> str:
+    """Página de Buscacursos con las vacantes de una sección por escuela."""
+    return f"https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc={nrc}&termcode={period}"
+
+
 def banner_quota(cfg, nrc: str, period: str):
     parser = BannerParser()
-    url = f"https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc={nrc}&termcode={period}"
+    url = quota_url(nrc, period)
     resp = get_text(cfg, url)
 
     # Check valid response
