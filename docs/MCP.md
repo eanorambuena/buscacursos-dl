@@ -100,9 +100,9 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - `buscar_en_catalogo`, `obtener_requisitos("IIC2233")` (`IIC1103 o IIC1102`, equivalencia `(IIC1222)`) y `obtener_programa` → OK.
 - `obtener_requisitos("ZZZ9999")` → error "no existe en Catálogo UC"; `obtener_programa("ZZZ9999")` → error "no tiene programa".
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
-- `obtener_vacantes` sin cookies → error que explica cómo configurar `BC_COOKIES`.
+- `listar_periodos`, `buscar_secciones` y `obtener_vacantes` ante la verificación anti-bots → error con la página exacta de Buscacursos para que Claude la abra en el navegador del usuario (Claude in Chrome o el navegador integrado), sin pedir cookies.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 144 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 153 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 

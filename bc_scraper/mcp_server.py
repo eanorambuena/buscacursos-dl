@@ -9,8 +9,9 @@ Uso:
     buscacursos-mcp --http --port 8000   # streamable HTTP (conector remoto)
 
 Variables de entorno:
-    BC_COOKIES  cookies de un navegador que pasó la verificación anti-bots de la UC
-                (solo hacen falta para `obtener_vacantes`).
+    BC_COOKIES  opcional: cookies de un navegador que pasó la verificación anti-bots de
+                Buscacursos. Sin ellas, si Buscacursos la pide, el error le indica a Claude
+                qué página abrir en el navegador del usuario.
 """
 
 import argparse
@@ -30,11 +31,11 @@ from . import __version__, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
 from .catalog_cache import ANSWER_CHARS, CatalogCache, like_literal, limit_sqlite_memory, sin_tildes, too_slow
-from .scraper.banner import banner_quota
+from .scraper.banner import banner_quota, quota_url
 from .scraper.programs import clean_program, get_program
 from .scraper.request import BotChallengeError
 from .scraper.requirements import get_requirements
-from .scraper.search import bc_periods, bc_search
+from .scraper.search import bc_periods, bc_search, search_url
 from .scraper.search_catalogo import catalogo_search
 
 log = logging.getLogger("scraper")
@@ -61,6 +62,7 @@ _NRC = re.compile(r"\d{1,6}")
 _PERIODO = re.compile(r"\d{4}-[1-3]")
 # Hasta cuántos ramos se revalidan dentro de la misma llamada (~10 s); más, en segundo plano.
 _SYNC_REFRESH = 40
+_BUSCACURSOS = "https://buscacursos.uc.cl/"
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
@@ -85,26 +87,35 @@ server = MCPServer(
         "más recientes, diciéndole cuánto tardará. Para un ramo puntual, `obtener_requisitos` y "
         "`obtener_programa` ya consultan el Catálogo en vivo y actualizan el caché. "
         "Si ninguna herramienta responde la pregunta, escribe una receta: un script Python que use "
-        "buscacursos-dl (ver `ejecutar_receta`); revisa antes `listar_recetas` por si ya existe una."
+        "buscacursos-dl (ver `ejecutar_receta`); revisa antes `listar_recetas` por si ya existe una. "
+        "Si Buscacursos pide su verificación anti-bots, el error trae la página exacta: ábrela con el "
+        "navegador que tengas (Claude in Chrome o el navegador integrado de Claude) y lee los datos "
+        "ahí; si no tienes navegador, dale el enlace al usuario. No le pidas cookies."
     ),
 )
 
 
-def _scrape(fn: Callable[..., T], cfg: dict, *args: Any) -> T:
-    """Llama a un scraper y convierte sus fallas en errores que el modelo pueda corregir."""
+def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSOS,
+            what: str = "los datos") -> T:
+    """Llama a un scraper y convierte sus fallas en errores que el modelo pueda corregir.
+
+    Si Buscacursos pide su verificación anti-bots, el error le dice al modelo qué página (`page`)
+    abrir en el navegador del usuario, que sí la pasa, y qué leer en ella (`what`).
+    """
     try:
         return fn(cfg, *args)
     except BotChallengeError as err:
         if any(cfg is c for c in (_CATALOG, _REVALIDATE)):  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
             raise ToolError(
                 "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
-                f"Reintenta en unos minutos. Detalle: {err}"
+                "Reintenta en unos minutos."  # el detalle de `err` habla de cookies
             ) from err
         raise ToolError(
-            "La UC bloqueó la consulta con su verificación anti-bots. Abre buscacursos.uc.cl "
-            "en un navegador, copia sus cookies y pégalas en la opción «Cookies de Buscacursos» "
-            "del plugin o la extensión (o en la variable de entorno BC_COOKIES) y reinicia "
-            f"el servidor. Detalle: {err}"
+            "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
+            f"datos. Abre {page} con el navegador que tengas (Claude in Chrome o el navegador "
+            f"integrado de Claude) y lee ahí {what}. Si la página muestra la verificación, pídele "
+            "al usuario que la complete en esa pestaña y vuelve a leerla. Si no tienes navegador, "
+            "dale ese enlace al usuario para que lo abra."  # el detalle de `err` habla de cookies
         ) from err
     except Exception as err:
         # `cfg` no se registra: contiene las cookies del usuario.
@@ -125,17 +136,17 @@ def _limit(limite: int) -> int:
     return max(1, min(limite, _MAX_RESULTS))
 
 
-def _current_period() -> str:
-    periods = _scrape(bc_periods, _LIVE)
+def _current_period(what: str = "el periodo actual (el semestre elegido en el buscador)") -> str:
+    periods = _scrape(bc_periods, _LIVE, what=what)
     current = next((p for p in periods if p["actual"]), periods[0] if periods else None)
     if not current:
         raise ToolError("Buscacursos no informó periodos; indica `periodo` explícitamente (p. ej. 2026-1).")
     return current["periodo"]
 
 
-def _period(periodo: Optional[str]) -> str:
+def _period(periodo: Optional[str], what: str = "los datos") -> str:
     if periodo is None or not periodo.strip():
-        return _current_period()
+        return _current_period(what)
     return _code(periodo, "periodo", _PERIODO, "2026-1")
 
 
@@ -145,7 +156,7 @@ def listar_periodos() -> List[Dict[str, Any]]:
 
     `actual` marca el periodo que Buscacursos muestra por defecto.
     """
-    return _scrape(bc_periods, _LIVE)
+    return _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
 
 
 @server.tool(title="Buscar secciones en Buscacursos", annotations=_READ_ONLY)
@@ -174,8 +185,10 @@ def buscar_secciones(
         query = _code(sigla, "sigla", _SIGLA, "IIC2233 o el prefijo IIC22")
     limite = _limit(limite)
     explicit_period = bool(periodo and periodo.strip())
-    periodo = _period(periodo)
-    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc)
+    field = "NRC" if by_nrc else "sigla"
+    periodo = _period(periodo, f"las secciones del {field} {query}: búscalo en el semestre actual")
+    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=search_url(query, periodo, by_nrc),
+                    what=f"las secciones del {field} {query}")
 
     courses: Dict[str, dict] = {}
     for c in found[:limite]:
@@ -582,12 +595,14 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
 def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
     """Desglose de vacantes de una sección (por escuela / programa / tipo de alumno).
 
-    Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele
-    exigir cookies de navegador (opción «Cookies de Buscacursos» o variable BC_COOKIES).
+    Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele pedir su
+    verificación anti-bots: el error indica qué página abrir en el navegador.
     """
     nrc = _code(nrc, "nrc", _NRC, "10026")
-    periodo = _period(periodo)
-    quota = _scrape(banner_quota, _LIVE, nrc, periodo)
+    periodo = _period(periodo, f"las vacantes del NRC {nrc}: búscalo en el semestre actual y abre "
+                               "sus vacantes")
+    quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo),
+                    what=f"las vacantes por escuela del NRC {nrc}")
     return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
 
 

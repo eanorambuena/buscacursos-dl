@@ -47,7 +47,7 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 | `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts en Python que Claude escribe con buscacursos-dl para preguntas que ninguna herramienta cubre; corren aislados (ver abajo). |
 | `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
 | `obtener_programa` | Texto del programa del curso, leído en vivo (y guardado en el caché). |
-| `obtener_vacantes` | Vacantes de una sección por escuela (necesita `BC_COOKIES`). |
+| `obtener_vacantes` | Vacantes de una sección por escuela. |
 
 **Caché del catálogo.** El paquete trae una foto de los ~43 000 ramos de Catálogo UC con todo lo que Catálogo UC dice de cada uno (nombre en inglés, descripción, créditos, escuela, vigencia, requisitos, restricciones, equivalencias) y sus programas (el de cada ramo que tiene uno), descargada completa al publicar cada versión, y cada respuesta en vivo la actualiza (en la carpeta de caché del usuario: `%LOCALAPPDATA%\buscacursos-dl` en Windows, `~/Library/Caches/buscacursos-dl` en macOS, `~/.cache/buscacursos-dl` en Linux; `BC_CACHE_DIR` la cambia). Las preguntas sobre un ramo se responden en vivo; las preguntas sobre muchos ramos salen del caché al instante, con la fecha de los datos, y Claude ofrece refrescarlos si hace falta (*stale-while-revalidate*).
 
@@ -55,7 +55,7 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 
 **Actualizaciones.** Una vez al día el servidor revisa la versión de la rama `main` en GitHub; si hay una mayor, baja solo el paquete `bc_scraper`, comprueba que arranque con lo instalado y la usa desde el siguiente inicio (si no arranca, sigue con la anterior). Para revisar en el momento, pídele a Claude "actualiza buscacursos" o usa `/actualizar-buscacursos` en Claude Code. `BC_AUTOUPDATE=0` lo desactiva.
 
-`obtener_vacantes` choca con la verificación anti-bots de la UC: copia las cookies de un navegador que abrió buscacursos.uc.cl y guárdalas en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en la variable de entorno `BC_COOKIES` si lanzas el servidor a mano). El resto de herramientas funciona sin cookies. El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
+**Verificación anti-bots.** Si Buscacursos le pide su verificación anti-bots a tu computador, Claude abre la página exacta en tu navegador con Claude in Chrome o el navegador integrado de Claude y lee los datos ahí; si la página muestra la verificación, la completas tú en esa pestaña. Si no tiene navegador, te da el enlace. No hace falta copiar cookies. Quien sepa hacerlo puede, en vez de eso, guardar las cookies de un navegador en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en `BC_COOKIES`). El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
 
 ## Correr el scraper
 

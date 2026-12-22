@@ -111,13 +111,14 @@ class _BCParser(HTMLParser):
 
 
 # Search
+def search_url(query: str, period: str, nrc: bool = False) -> str:
+    """Página de Buscacursos con las secciones de una sigla (o prefijo) o un NRC en un periodo."""
+    return f"https://buscacursos.uc.cl/?cxml_semestre={period}&cxml_{'nrc' if nrc else 'sigla'}={query}"
+
+
 def bc_search(cfg, query: str, period: str, nrc: bool = False):
     parser = _BCParser()
-    url = None
-    if nrc:
-        url = f"https://buscacursos.uc.cl/?cxml_semestre={period}&cxml_nrc={query}"
-    else:
-        url = f"https://buscacursos.uc.cl/?cxml_semestre={period}&cxml_sigla={query}"
+    url = search_url(query, period, nrc)
     resp = get_text(cfg, url)
 
     # Check valid response
