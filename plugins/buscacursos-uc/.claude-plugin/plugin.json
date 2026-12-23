@@ -1,6 +1,6 @@
 {
   "name": "buscacursos-uc",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Consulta Buscacursos y Catálogo UC: secciones, horarios, vacantes, requisitos y programas de los cursos de la Pontificia Universidad Católica de Chile.",
   "author": {
     "name": "eanorambuena",

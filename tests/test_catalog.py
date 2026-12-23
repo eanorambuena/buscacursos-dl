@@ -1879,6 +1879,41 @@ class UpdaterTest(unittest.TestCase):
         self.assertTrue(updater.broken_marker(copy).exists())
         self.assertIsNone(updater.installed())
 
+    def test_launcher_keeps_the_error_of_the_installed_server(self):
+        # Sin copia descargada, si el servidor instalado se cae al partir sale su propio error y
+        # no se marca nada (no hay copia que marcar).
+        probe = ("import sys, types; from bc_scraper import launcher, updater, mcp_server\n"
+                 "updater.code_dir = lambda: __import__('pathlib').Path(sys.argv[1])\n"
+                 "def boom(args):\n    raise RuntimeError('se cae')\n"
+                 "mcp_server.main = boom\n"
+                 "launcher.threading = types.SimpleNamespace(\n"
+                 "    Thread=lambda *a, **k: types.SimpleNamespace(start=lambda: None))\n"
+                 "try:\n    launcher.main([])\nexcept Exception as err:\n"
+                 "    print(type(err).__name__, err)\n")
+        (self.dir / "codigo").mkdir()
+        env = {k: v for k, v in os.environ.items() if k != "BC_AUTOUPDATE"}
+        done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.stdout.strip(), "RuntimeError se cae", done.stderr)
+        self.assertEqual(list((self.dir / "codigo").iterdir()), [])
+
+    def test_running_copy_finds_a_real_downloaded_copy(self):
+        # Sin mocks: el updater importado desde una copia en <caché>/codigo/<versión> la reconoce
+        # (de eso dependen BOND007 y que la limpieza no borre la copia en uso).
+        copy = self.dir / "cache" / "codigo" / "9.9.9"
+        shutil.copytree(ROOT / "bc_scraper", copy / "bc_scraper",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        probe = ("import sys; sys.path.insert(0, sys.argv[1])\n"
+                 "from bc_scraper import updater\nprint(updater.running_copy())\n")
+        env = {**os.environ, "BC_CACHE_DIR": str(self.dir / "cache")}
+        done = subprocess.run([sys.executable, "-c", probe, str(copy)], cwd=ROOT, env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(Path(done.stdout.strip()), copy.resolve())
+
+    def test_copy_of_without_a_file_is_not_a_copy(self):
+        self.assertIsNone(updater.copy_of(None))  # ModuleType.__file__ puede ser None
+
     def test_launcher_does_not_mark_a_copy_when_the_client_disconnects(self):
         from bc_scraper import launcher
 
