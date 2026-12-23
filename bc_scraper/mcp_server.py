@@ -52,14 +52,16 @@ _CATALOG = {**_FAST, "disable-cache": True}
 # Revalidar un ramo mientras el usuario espera la respuesta: un intento, ~10 s como mucho.
 _REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
 _TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo por A-Z (medido sobre el seed)
-# Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
+
+
 def _cookies(raw: Optional[str]) -> Optional[str]:
-    """BC_COOKIES tal como llega; vacía, solo espacios o el marcador sin reemplazar de la
-    opción de la extensión (`${user_config.bc_cookies}`) cuentan como sin cookies."""
+    """BC_COOKIES sin espacios en los extremos; vacía, solo espacios o el marcador sin
+    reemplazar de la opción de la extensión (`${user_config.bc_cookies}`) es sin cookies."""
     raw = (raw or "").strip()
     return None if not raw or raw.startswith("${") else raw
 
 
+# Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": _cookies(os.environ.get("BC_COOKIES")), "disable-cache": True}
 
 _MAX_RESULTS = 200
@@ -121,8 +123,8 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
                 "Reintenta en unos minutos."
             ) from err
         stale = (" Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no "
-                 "bastaron: puede que hayan vencido o que la UC no las acepte. Sigue con el "
-                 "navegador; si el usuario quiere, puede borrarlas de la opción y reiniciar Claude."
+                 "bastaron: puede que hayan vencido o que la UC no las acepte. Si el usuario quiere, "
+                 "puede borrarlas de donde las configuró y reiniciar Claude."
                  if cfg.get("cookies") else "")
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
@@ -132,7 +134,8 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
             "bloqueada aunque el usuario pase la verificación: no la reintentes. Las otras "
             "herramientas de Buscacursos pueden seguir funcionando; si alguna da este mismo error, "
             f"usa el navegador también para ella. Si no tienes navegador, dale {user_page or page} "
-            f"al usuario y pídele que lo abra y te copie lo que ve.{stale}"
+            "al usuario, explícale qué buscar ahí (lo mismo que leerías tú) y pídele que te copie "
+            f"lo que ve.{stale}"
         ) from err
     except Exception as err:
         # `cfg` no se registra: contiene las cookies del usuario.
@@ -513,7 +516,8 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   pide): abre la página que nombra el error con el navegador que tengas (Claude in Chrome o el
   navegador integrado de Claude) y lee ahí los datos. La de banner_quota puede verse vacía: usa
   entonces https://buscacursos.uc.cl/?cxml_semestre=AAAA-S&cxml_nrc=NRC y mira ahí el detalle de
-  vacantes por escuela del NRC.
+  vacantes por escuela del NRC. Sin navegador, dale al usuario esa búsqueda del NRC, no la página
+  de banner_quota. Las de Catálogo UC también pueden lanzarlo, rara vez: reintenta más tarde.
 - from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
   listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
   = discover(cfg, prefijo), listos para upsert.

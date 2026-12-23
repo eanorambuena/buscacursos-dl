@@ -362,6 +362,8 @@ class McpServerTest(unittest.TestCase):
         msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
         self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026 "
                       "al usuario", msg)
+        # Sin navegador, la persona también necesita saber qué buscar en esa página.
+        self.assertIn("explícale qué buscar ahí (lo mismo que leerías tú)", msg)
         msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1"))
         self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233 "
                       "al usuario", msg)
@@ -381,6 +383,8 @@ class McpServerTest(unittest.TestCase):
         msg = str(ctx.exception)
         self.assertIn("Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no bastaron", msg)
         self.assertIn("reiniciar Claude", msg)  # se leen al partir
+        self.assertIn("borrarlas de donde las configuró", msg)  # la opción o BC_COOKIES
+        self.assertNotIn("Sigue con el navegador", msg)  # va justo después de "Si no tienes navegador"
         self.assertNotIn("ya no sirven", msg)  # puede que nunca hayan servido
         self.assertNotIn("renov", msg)  # no se le piden cookies nuevas al usuario
         with self.assertRaises(ToolError) as ctx:
@@ -400,6 +404,7 @@ class McpServerTest(unittest.TestCase):
             request.get_text({"raise-on-challenge": True, "disable-cache": True}, "https://buscacursos.uc.cl/")
         # El texto es neutro: también lo ven los scripts de descarga del mantenedor.
         self.assertIn("abre https://buscacursos.uc.cl/ en un navegador", str(ctx.exception))
+        self.assertIn("pide a una persona que abra ese enlace y copie lo que ve", str(ctx.exception))
         self.assertIn("copie lo que ve", str(ctx.exception))  # sin navegador
         self.assertNotIn("cookie", str(ctx.exception).lower())
         self.assertNotIn("Claude", str(ctx.exception))
@@ -411,7 +416,10 @@ class McpServerTest(unittest.TestCase):
         self.assertNotIn("banner_quota(cfg, nrc, periodo) (", guide)
         self.assertNotIn("(banner_quota, a menudo)", guide)
         # banner_quota abre el fragmento AJAX, que puede verse vacío: el respaldo es la búsqueda del NRC.
-        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=AAAA-S&cxml_nrc=NRC", guide)
+        from bc_scraper.scraper.search import search_url
+        self.assertIn(search_url("NRC", "AAAA-S", nrc=True), guide)
+        self.assertIn("Sin navegador, dale al usuario esa búsqueda", guide)  # no el fragmento AJAX
+        self.assertIn("Las de Catálogo UC también pueden lanzarlo", guide)
         for line in mcp_server._RECETA_HELPERS.splitlines():
             if "BotChallengeError" in line or "Claude in Chrome" in line:
                 self.assertLessEqual(len(line), 100, line)
