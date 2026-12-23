@@ -41,6 +41,7 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 - **Internet** hacia `github.com`, `pypi.org` y `*.uc.cl` (la primera vez también hacia los servidores de descarga de Python). Una red que bloquee esos sitios lo impide.
 - **El chat de claude.ai en el navegador o el celular** no puede ejecutar programas en tu computador. Ahí hace falta una versión alojada en internet (conector remoto), ver [docs/MCP.md](../../docs/MCP.md).
 - **Organizaciones (Team/Enterprise)**: un administrador puede bloquear extensiones, conectores o marketplaces propios.
+- **La verificación anti-bots de Buscacursos**: si la UC se la pide a tu computador, Claude lee los datos en tu navegador; ver [Verificación anti-bots](#verificación-anti-bots).
 
 ## Herramientas
 

@@ -96,20 +96,25 @@ server = MCPServer(
 
 
 def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSOS,
-            what: str = "los datos") -> T:
+            what: str = "los datos", user_page: Optional[str] = None) -> T:
     """Llama a un scraper y convierte sus fallas en errores que el modelo pueda corregir.
 
     Si Buscacursos pide su verificación anti-bots, el error le dice al modelo qué página (`page`)
-    abrir en el navegador del usuario, que sí la pasa, y qué leer en ella (`what`).
+    abrir en el navegador del usuario, que sí la pasa, y qué leer en ella (`what`). Sin navegador,
+    le da al usuario `user_page` (por omisión `page`): una página que una persona sepa leer.
     """
     try:
         return fn(cfg, *args)
     except BotChallengeError as err:
-        if any(cfg is c for c in (_CATALOG, _REVALIDATE)):  # Catálogo va sin cookies: no hay nada que el usuario pueda pegar
+        # Catálogo casi nunca la pide, y requisitos y programas tienen caché de respaldo:
+        # basta con reintentar.
+        if any(cfg is c for c in (_CATALOG, _REVALIDATE)):
             raise ToolError(
                 "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
-                "Reintenta en unos minutos."  # el detalle de `err` es para Buscacursos
+                "Reintenta en unos minutos."
             ) from err
+        stale = (" Las cookies de la opción «Cookies de Buscacursos» ya no sirven: el usuario "
+                 "puede renovarlas o borrarlas." if cfg.get("cookies") else "")
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
             f"datos. Abre {page} con el navegador que tengas (Claude in Chrome o el navegador "
@@ -117,8 +122,8 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
             "al usuario que la complete en esa pestaña y vuelve a leerla. Esta consulta seguirá "
             "bloqueada aunque el usuario pase la verificación: no la reintentes. Las otras "
             "herramientas de Buscacursos pueden seguir funcionando; si alguna da este mismo error, "
-            "usa el navegador también para ella. Si no tienes navegador, dale ese enlace al usuario "
-            "y pídele que lo abra y te copie lo que ve."
+            f"usa el navegador también para ella. Si no tienes navegador, dale {user_page or page} "
+            f"al usuario y pídele que lo abra y te copie lo que ve.{stale}"
         ) from err
     except Exception as err:
         # `cfg` no se registra: contiene las cookies del usuario.
@@ -167,7 +172,7 @@ def _bond(sigla: str) -> Optional[Dict[str, Any]]:
     """Huevo de pascua: BOND007 muestra a simple vista que llegó esta versión."""
     if sigla != "BOND007":
         return None
-    origin = ("llegó con la actualización automática" if updater._running_copy()
+    origin = ("llegó con la actualización automática" if updater.running_copy()
               else "es el código que vino instalado, no uno bajado por la actualización automática")
     return {"sigla": sigla, "mensaje": f"I'm Bond, James Bond. 🍸 (buscacursos-uc {__version__}: {origin})"}
 
@@ -492,7 +497,12 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   teachers, campus, credits, total_quota, available_quota, school, format, schedule, ...}];
   from bc_scraper.actions.collect import build_section: build_section(s, {})["schedule"] da el
   horario como {dia+modulo: [tipo, sala]}.
-- from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) (Buscacursos suele pedir su verificación anti-bots: si da BotChallengeError, abre la página que nombra el error con el navegador que tengas: Claude in Chrome o el navegador integrado de Claude).
+- from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) -> vacantes
+  por escuela.
+- Las funciones de Buscacursos (bc_search, bc_periods y banner_quota) pueden lanzar
+  BotChallengeError si Buscacursos pide su verificación anti-bots (banner_quota, a menudo): abre
+  la página que nombra el error con el navegador que tengas (Claude in Chrome o el navegador
+  integrado de Claude) y lee ahí los datos.
 - from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
   listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
   = discover(cfg, prefijo), listos para upsert.
@@ -629,9 +639,10 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
     nrc = _code(nrc, "nrc", _NRC, "10026")
     periodo = _period(periodo, f"las vacantes del NRC {nrc}: búscalo en el semestre actual y abre "
                                "sus vacantes")
-    quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo),
-                    what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, abre "
-                         f"{search_url(nrc, periodo, nrc=True)} y abre ahí las vacantes del NRC)")
+    search = search_url(nrc, periodo, nrc=True)
+    quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo), user_page=search,
+                    what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, busca el NRC en "
+                         f"{search} y mira ahí sus vacantes)")
     return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
 
 

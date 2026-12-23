@@ -141,17 +141,23 @@ def _extract(blob: bytes, version: str) -> Path:
     return final
 
 
-def _running_copy() -> Optional[Path]:
-    """La copia descargada desde la que corre este proceso (None si es la instalada)."""
-    here = Path(__file__).resolve().parent.parent
+def copy_of(module_file: str) -> Optional[Path]:
+    """La copia descargada a la que pertenece el módulo `module_file` de bc_scraper (None si
+    es del paquete instalado)."""
+    here = Path(module_file).resolve().parent.parent
     return here if here.parent == code_dir().resolve() else None
+
+
+def running_copy() -> Optional[Path]:
+    """La copia descargada desde la que corre este módulo (None si es la instalada)."""
+    return copy_of(__file__)
 
 
 def _cleanup(keep: Path, previous: Optional[Path] = None) -> None:
     """Borra las copias viejas, salvo `keep`, la anterior (otro servidor que comparte el
     caché, p. ej. Claude Desktop y Claude Code a la vez, puede estar corriendo desde ella),
     la que corre este proceso y las descargas en curso."""
-    spare = {keep.resolve(), previous.resolve() if previous else None, _running_copy()}
+    spare = {keep.resolve(), previous.resolve() if previous else None, running_copy()}
     for path in code_dir().iterdir():
         try:
             if not path.is_dir() or path.resolve() in spare:

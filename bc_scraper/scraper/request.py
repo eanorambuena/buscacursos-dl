@@ -82,7 +82,8 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
                 if cfg.get("raise-on-challenge"):
                     raise BotChallengeError(
                         "La UC respondió con su verificación anti-bots: abre "
-                        f"{open_url or url} en un navegador y lee ahí los datos; si no hay navegador "
+                        f"{open_url or url} en un navegador y "
+                        f"{'repite ahí la búsqueda' if open_url else 'lee ahí los datos'}; si no hay navegador "
                         "disponible, pide a una persona que abra ese enlace y copie lo que ve"
                     )
                 log.warning("%s respondió con la verificación anti-bots de la UC", url)
