@@ -250,6 +250,25 @@ class McpServerTest(unittest.TestCase):
                     self.assertRaisesRegex(ToolError, "página cortada"):
                 mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1")
 
+    def test_a_buscacursos_page_that_arrives_whole_the_second_time_is_used(self):
+        whole = "<html>" + " " * 1000 + "</html>"
+        with mock.patch.object(search, "sleep"), \
+                mock.patch.object(search, "get_text", side_effect=["corta", whole]) as get:
+            self.assertEqual(search.bc_search({"raise-on-bad-page": True}, "IIC2233", "2026-1"), [])
+        self.assertEqual(get.call_count, 2)
+
+    def test_a_cut_page_of_a_retired_period_lists_the_valid_ones(self):
+        now = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        for periods, said in ((now, "ya no ofrece el periodo 2024-1.*2026-3"), ([], "página cortada")):
+            with mock.patch.object(search, "sleep"), mock.patch.object(search, "get_text", return_value="corta"), \
+                    mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
+                    self.assertRaisesRegex(ToolError, said):
+                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+        with mock.patch.object(search, "get_text", side_effect=ValueError("otra falla")), \
+                mock.patch.object(mcp_server, "bc_periods") as periods, self.assertRaisesRegex(ToolError, "otra falla"):
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+        periods.assert_not_called()  # otra falla no es señal de un periodo antiguo
+
     def test_catalog_search_is_bounded(self):
         rows = [{"initials": f"IIC{i:04}", "name": "Ramo", "credits": 10, "school": "Ingeniería",
                  "level": "Pregrado", "relevance": "Vigente"} for i in range(300)]
