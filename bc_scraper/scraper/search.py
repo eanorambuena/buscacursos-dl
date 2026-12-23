@@ -1,7 +1,7 @@
 import re
 from html.parser import HTMLParser
 from time import sleep
-from .request import get_text
+from .request import CutPageError, get_text
 import logging
 from typing import List, Dict, Tuple, Union, Optional
 
@@ -127,7 +127,7 @@ def bc_search(cfg, query: str, period: str, nrc: bool = False):
         sleep(5)
         resp = get_text({**cfg, "refresh": True}, url)
         if len(resp) < 1000 and cfg.get("raise-on-bad-page"):  # si no, se leería como "sin secciones"
-            raise Exception(f"Buscacursos respondió una página cortada ({len(resp)} caracteres)")
+            raise CutPageError(f"Buscacursos respondió una página cortada ({len(resp)} caracteres)")
 
     parser.feed(resp)
     return parser.courses

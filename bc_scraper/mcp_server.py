@@ -33,7 +33,7 @@ from .actions.collect import build_course, build_section
 from .catalog_cache import ANSWER_CHARS, CatalogCache, like_literal, limit_sqlite_memory, sin_tildes, too_slow
 from .scraper.banner import banner_quota, quota_url
 from .scraper.programs import clean_program, get_program
-from .scraper.request import BotChallengeError
+from .scraper.request import BotChallengeError, CutPageError
 from .scraper.requirements import get_requirements
 from .scraper.search import bc_periods, bc_search, search_url
 from .scraper.search_catalogo import catalogo_search
@@ -51,7 +51,7 @@ _FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True, "raise-on-bad-pa
 # se guarda es el caché del catálogo (`catalog_cache`), no las páginas. Sin cookies: son de
 # Buscacursos y Catálogo no las necesita.
 _CATALOG = {**_FAST, "disable-cache": True}
-# Revalidar un ramo mientras el usuario espera la respuesta: un intento, ~10 s como mucho.
+# Revalidar un ramo mientras el usuario espera la respuesta: un intento de ~10 s (dos si la página llega cortada).
 _REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
 _TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo por A-Z (medido sobre el seed)
 
@@ -184,6 +184,10 @@ def listar_periodos() -> List[Dict[str, Any]]:
     return _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
 
 
+def _old_period(periodo: str, valid: List[str]) -> ToolError:
+    return ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
+
+
 def _bond(sigla: str) -> Optional[Dict[str, Any]]:
     """Huevo de pascua: BOND007 muestra a simple vista que llegó esta versión."""
     if sigla != "BOND007":
@@ -226,7 +230,16 @@ def buscar_secciones(
     target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
     periodo = _period(periodo, f"las secciones {target}: búscalas en el semestre actual")
     page = search_url(query, periodo, by_nrc)
-    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=page, what=f"las secciones {target}")
+    in_other_periods = f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)"
+    try:
+        found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=page, what=f"las secciones {target}")
+    except ToolError as err:
+        # Un periodo antiguo también podría dar una página corta: ahí reintentar no sirve, cambiarlo sí.
+        if explicit_period and isinstance(err.__cause__, CutPageError):
+            valid = [p["periodo"] for p in _scrape(bc_periods, _LIVE, page=page, what=in_other_periods)]
+            if valid and periodo not in valid:
+                raise _old_period(periodo, valid) from err
+        raise
 
     courses: Dict[str, dict] = {}
     for c in found[:limite]:
@@ -248,12 +261,10 @@ def buscar_secciones(
     }
     if not found:
         # Si el periodo se tomó de Buscacursos ya es válido; si lo dio el modelo, puede ser antiguo.
-        valid = ([p["periodo"] for p in _scrape(
-            bc_periods, _LIVE, page=page,
-            what=f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)",
-        )] if explicit_period else [periodo])
+        valid = ([p["periodo"] for p in _scrape(bc_periods, _LIVE, page=page, what=in_other_periods)]
+                 if explicit_period else [periodo])
         if periodo not in valid:
-            raise ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
+            raise _old_period(periodo, valid)
         result["aviso"] = (f"Sin secciones para '{query}' en {periodo}. El ramo puede no dictarse ese "
                            "periodo; verifica la sigla con `buscar_en_catalogo`.")
     return result
@@ -307,12 +318,12 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         where = ("FROM ramos WHERE sigla LIKE ? ESCAPE '\\' "
                  "AND sin_tildes(COALESCE(nombre, '')) LIKE ? ESCAPE '\\'")
         params = (f"%{like_literal(sigla)}%", f"%{like_literal(sin_tildes(nombre.strip()) or '')}%")
-        aviso = f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"
+        aviso = f"No se pudo leer Catálogo UC; estos resultados vienen del caché. {err}"
         try:
             cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
                                     "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
         except Exception as late:  # sin ToolError, el cliente MCP solo vería "Error executing tool"
-            raise ToolError(f"Catálogo UC no respondió y el caché tampoco: {_cache_failure(late)} {err}") from late
+            raise ToolError(f"No se pudo leer Catálogo UC, y el caché tampoco sirvió: {_cache_failure(late)} {err}") from late
         if cached.get("aviso"):
             aviso = f"{aviso} {cached['aviso']}"
         total: Optional[int] = len(cached["filas"])  # sin truncar, ya están todas
@@ -321,7 +332,7 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
                 counted = _cache().query(f"SELECT COUNT(*) {where}", 1, params)
             except Exception as late:
                 if too_slow(late) is None:
-                    raise ToolError(f"Catálogo UC no respondió y el caché tampoco: {_cache_failure(late)} {err}") from late
+                    raise ToolError(f"No se pudo leer Catálogo UC, y el caché tampoco sirvió: {_cache_failure(late)} {err}") from late
                 counted = {"filas": []}
             total = counted["filas"][0][0] if counted["filas"] else None  # sin filas: se cortó
             if total is None:  # las filas ya están: se devuelven sin el total, con el porqué
@@ -372,7 +383,7 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
             raise
         return {"sigla": sigla, "nombre": cached.get("nombre"), **_about(cached), **{k: cached[k] for k in keys},
                 "actualizado": cached["actualizado"], "fuente": "caché local",
-                "aviso": f"Catálogo UC no respondió; este dato es del {cached['actualizado']}. {err}"}
+                "aviso": f"No se pudo leer Catálogo UC; este dato es del {cached['actualizado']}. {err}"}
     if {req, conn, restr, equiv} == {"No tiene"} and not cached and not _exists_in_catalog(sigla):
         raise ToolError(f"La sigla {sigla} no existe en Catálogo UC; búscala con `buscar_en_catalogo`.")
     fresh = {"sigla": sigla, "requisitos": req, "relacion": conn, "restricciones": restr,
@@ -631,7 +642,7 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
         return egg
     cached = _cache().program(sigla)
     try:
-        # Con una copia guardada, quien pregunta no espera reintentos: un intento corto.
+        # Con una copia guardada, quien pregunta no espera los reintentos largos.
         program = clean_program(_scrape(get_program, _REVALIDATE if cached else _CATALOG, sigla))
     except (ToolError, ValueError) as err:  # ValueError: una página sin programa (p. ej. de error)
         if not cached:

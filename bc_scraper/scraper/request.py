@@ -38,6 +38,10 @@ class ServerError(Exception):
     """La UC respondió con un error 5xx: se reintenta y no se guarda en caché."""
 
 
+class CutPageError(Exception):
+    """La UC respondió una página cortada. Solo se lanza con `cfg["raise-on-bad-page"]`."""
+
+
 cache = {}
 cachefile = None
 
@@ -140,7 +144,7 @@ def get_page(cfg, url: str) -> str:
     if cfg.get("raise-on-bad-page") and "</html>" not in resp:
         resp = get_text({**cfg, "refresh": True}, url)
         if "</html>" not in resp:
-            raise Exception(f"Catálogo UC respondió una página cortada ({len(resp)} caracteres)")
+            raise CutPageError(f"Catálogo UC respondió una página cortada ({len(resp)} caracteres)")
     return resp
 
 

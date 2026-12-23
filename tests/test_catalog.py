@@ -655,14 +655,16 @@ class CatalogoDescriptionTest(unittest.TestCase):
 
     def test_an_error_page_with_another_table_is_asked_again(self):
         from bc_scraper.scraper import search_catalogo
-        table = _ERROR_PAGE.replace("<h1>", "<table><tr><td>a</td></tr><tr><td>b</td></tr></table><h1>")
-        with mock.patch.object(search_catalogo, "sleep"), \
-                mock.patch.object(search_catalogo, "post_text", return_value=table) as post:
-            with self.assertRaisesRegex(Exception, "no es una lista de ramos completa"):
-                search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
-            self.assertEqual(post.call_count, 2)
-            with self.assertRaises(IndexError):  # la CLI, como siempre
-                search_catalogo.catalogo_search({}, "M")
+        for cells, error in ((1, IndexError), (6, ValueError)):  # sin las columnas, o sin créditos en número
+            row = f"<tr>{'<td>a</td>' * cells}</tr>"
+            table = _ERROR_PAGE.replace("<h1>", f"<table>{row}{row}</table><h1>")
+            with mock.patch.object(search_catalogo, "sleep"), \
+                    mock.patch.object(search_catalogo, "post_text", return_value=table) as post:
+                with self.assertRaisesRegex(Exception, "no es una lista de ramos completa"):
+                    search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
+                self.assertEqual(post.call_count, 2)
+                with self.assertRaises(error):  # la CLI, como siempre
+                    search_catalogo.catalogo_search({}, "M")
 
     def test_a_download_waits_longer_each_time_before_giving_up(self):
         from bc_scraper.scraper import search_catalogo
@@ -853,7 +855,7 @@ class StaleWhileRevalidateTest(unittest.TestCase):
                 mock.patch.object(mcp_server, "_cache", lambda: slow):
             with self.assertRaises(ToolError) as caught:
                 mcp_server.buscar_en_catalogo(nombre="programación")
-        self.assertIn("Catálogo UC no respondió", str(caught.exception))
+        self.assertIn("No se pudo leer Catálogo UC", str(caught.exception))
         self.assertIn("intenta de nuevo", str(caught.exception))
         self.assertNotIn("acótala", str(caught.exception))  # aquí el modelo no escribe SQL
 
@@ -893,7 +895,7 @@ class StaleWhileRevalidateTest(unittest.TestCase):
                     mock.patch.object(mcp_server, "_cache", lambda: broken), \
                     self.assertRaises(ToolError) as caught:
                 mcp_server.buscar_en_catalogo(nombre="programación")
-            self.assertIn("Catálogo UC no respondió", str(caught.exception))
+            self.assertIn("No se pudo leer Catálogo UC", str(caught.exception))
             self.assertIn(said, str(caught.exception))
             self.assertNotIn(": .", str(caught.exception))
 
