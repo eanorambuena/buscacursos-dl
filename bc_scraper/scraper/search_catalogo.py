@@ -1,3 +1,4 @@
+from html import unescape
 from html.parser import HTMLParser
 from time import sleep
 from .request import post_text
@@ -46,11 +47,11 @@ class _CatalogoParser(HTMLParser):
         elif self.value is not None and tag == "br":
             self.value += "\n"
         elif self.value is not None:  # Catálogo UC usa <...> como comillas: "la <Comedia> de Dante"
-            self.value += self.get_starttag_text()
+            self.value += unescape(self.get_starttag_text())
 
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
-        self.handle_starttag(tag, attrs)  # <BR/>: un salto, no dos (no pasa por handle_endtag)
-        if tag != "br":
+        self.handle_starttag(tag, attrs)
+        if tag in ("tr", "td", "strong", "span"):  # los demás no se cierran: <BR/> es un salto, no dos
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str):
@@ -76,6 +77,8 @@ class _CatalogoParser(HTMLParser):
                 else:
                     self.process_course()
             self.nested -= 1
+        elif self.value is not None:  # el cierre de un <...> del texto (HTMLParser lo da en minúsculas)
+            self.value += f"</{tag}>"
 
     def handle_data(self, data: str):
         if self.label is not None:
@@ -127,5 +130,5 @@ def catalogo_search(cfg, query: str, name: str = ""):
     # Sin ramos, Catálogo UC lo dice; si no, es una página cortada o de error y no "sin resultados".
     if cfg.get("raise-on-bad-page") and not parser.courses and _NO_RESULTS not in resp:
         raise Exception(f"Catálogo UC respondió algo que no es una lista de ramos ({len(resp)} caracteres) "
-                        f"al buscar {query!r}")
+                        f"al buscar {f'{query} {name}'.strip()!r}")
     return parser.courses

@@ -43,8 +43,9 @@ log = logging.getLogger("scraper")
 T = TypeVar("T")
 
 # Pocos reintentos y timeout corto: un cliente MCP espera segundos, no los minutos
-# de un scrape masivo. Ante la verificación anti-bots, error explicativo en vez de datos vacíos.
-_FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True}
+# de un scrape masivo. Ante la verificación anti-bots o una página cortada o de error, un error
+# explicativo en vez de datos vacíos.
+_FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True, "raise-on-bad-page": True}
 # Catálogo UC (catálogo, requisitos, programas): siempre se vuelve a leer, porque lo que
 # se guarda es el caché del catálogo (`catalog_cache`), no las páginas. Sin cookies: son de
 # Buscacursos y Catálogo no las necesita.
@@ -123,9 +124,10 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
                 "Reintenta en unos minutos."
             ) from err
         stale = (" Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no "
-                 "bastaron: puede que hayan vencido o que la UC no las acepte. Si el usuario quiere, "
-                 "puede borrarlas de donde las configuró y reiniciar Claude (o el servidor, si corre "
-                 "aparte)."
+                 "bastaron: puede que hayan vencido o que la UC no las acepte. Para seguir no hace "
+                 "falta tocarlas. Si fallan todas las herramientas de Buscacursos, y no solo las "
+                 "vacantes, el usuario puede probar sin ellas: borrarlas de donde las configuró y "
+                 "reiniciar Claude (o el servidor, si corre aparte)."
                  if cfg.get("cookies") else "")
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
@@ -481,7 +483,9 @@ def actualizar_catalogo(siglas: Optional[List[str]] = None, prefijo: str = "", t
 
 
 _RECETA_TOOLS = ("listar_recetas", "guardar_receta", "ejecutar_receta")
-_RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True}):
+_RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeout": 15, "raise-on-challenge": True,
+  "raise-on-bad-page": True}: con las dos últimas, la verificación anti-bots y una página cortada o de
+  error lanzan un error en vez de parecer "sin resultados"):
 - from bc_scraper.catalog_cache import CatalogCache: CatalogCache().query(sql, max_filas) ->
   {columnas, filas, truncado, aviso?} (todas las filas hasta max_filas, sin los topes de caracteres y
   de memoria de `consultar_catalogo`; sí con sus otros límites: 5 s por consulta, que lanza

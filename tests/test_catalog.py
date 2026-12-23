@@ -66,6 +66,16 @@ class CatalogCacheTest(unittest.TestCase):
                            "ORDER BY sigla", 10)["filas"]
         self.assertEqual(rows, [["EYP1016", 1], ["MAT1620", 0], ["MAT220E", 0]])
 
+    def test_siglas_with_underscore_count_as_requirements_and_equivalences(self):
+        cache, _ = _fresh_cache()
+        cache.upsert([{"sigla": "IIC9999", "requisitos": "(UC_0001 y MAT1610) o UC_0002(c)", "equivalencias": "(UC_0003)",
+                       "relacion": "No tiene", "restricciones": "No tiene", "actualizado": "2026-12-20"}])
+        self.assertEqual(cache.query("SELECT requiere, correquisito FROM requisitos WHERE sigla = 'IIC9999' "
+                                     "ORDER BY requiere", 10)["filas"],
+                         [["MAT1610", 0], ["UC_0001", 0], ["UC_0002", 1]])
+        self.assertEqual(cache.query("SELECT equivalente FROM equivalencias WHERE sigla = 'IIC9999'", 10)["filas"],
+                         [["UC_0003"]])
+
     def test_queries_are_read_only(self):
         cache, _ = _fresh_cache()
         for sql in ("DELETE FROM ramos", "UPDATE ramos SET nombre = 'x'", "ATTACH ':memory:' AS x",
@@ -625,6 +635,28 @@ class CatalogoDescriptionTest(unittest.TestCase):
             with mock.patch.object(search_catalogo, "post_text", return_value=page):
                 found = search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
             self.assertEqual([c["initials"] for c in found], siglas)
+
+    def test_text_between_angle_quotes_is_kept_whole(self):
+        # Catálogo UC usa <...> como comillas: con entidades, y con un cierre como </Comedia>.
+        from bc_scraper.scraper import search_catalogo
+        page = _CATALOGO_LIST.replace("CALCULUS I", "La <Dise&ntilde;o &amp; Arte> y <Uno>dos</Uno>, <tres/> fin")
+        with mock.patch.object(search_catalogo, "post_text", return_value=page + " " * 1000):
+            found = search_catalogo.catalogo_search({}, "X")
+        self.assertEqual(found[1]["english_name"], "La <Diseño & Arte> y <Uno>dos</uno>, <tres/> fin")
+
+    def test_a_bad_page_answers_from_the_cache_and_does_not_say_there_are_no_courses(self):
+        from bc_scraper.scraper import search_catalogo
+        cache, _ = _fresh_cache()
+        for page in ("", "<h1>Error</h1>" + "x" * 5000):
+            with mock.patch.object(mcp_server, "_cache_instance", cache), \
+                    mock.patch.object(search_catalogo, "sleep"), \
+                    mock.patch.object(search_catalogo, "post_text", return_value=page):
+                result = mcp_server.buscar_en_catalogo(sigla="MAT1610")
+                self.assertEqual(([r["sigla"] for r in result["ramos"]], result["fuente"]),
+                                 (["MAT1610"], "caché local"))
+                self.assertIn("no es una lista de ramos", result["aviso"])
+                with self.assertRaisesRegex(ToolError, "no es una lista de ramos.*'ZZZ9999'"):
+                    mcp_server._exists_in_catalog("ZZZ9999")  # no se sabe: no dice que no existe
 
     def test_the_list_parser_reads_the_english_name_and_description(self):
         from bc_scraper.scraper import search_catalogo
