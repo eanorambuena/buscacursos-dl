@@ -374,6 +374,17 @@ class McpServerTest(unittest.TestCase):
             self.assertIsNone(mcp_server._cookies(raw), raw)
         self.assertEqual(mcp_server._cookies(" cf_clearance=1 "), "cf_clearance=1")
 
+    def test_live_config_reads_bc_cookies_through_the_normalizer(self):
+        # _LIVE se arma al importar: una opción sin completar no debe llegar como cookie.
+        import sys
+        probe = "from bc_scraper import mcp_server; print(repr(mcp_server._LIVE['cookies']))"
+        for raw, expected in (("${user_config.bc_cookies}", "None"), ("  ", "None"),
+                              (" cf_clearance=1 ", "'cf_clearance=1'")):
+            env = {**os.environ, "BC_COOKIES": raw, "BC_AUTOUPDATE": "0"}
+            out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True,
+                                 text=True, check=True).stdout.strip()
+            self.assertEqual(out, expected, raw)
+
     def test_challenge_with_cookies_set_says_they_did_not_help(self):
         # Quien configuró cookies debe saber que no bastaron, sin que se le pidan otras; sin cookies no se nombran.
         def blocked(cfg, *args):
@@ -384,6 +395,8 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no bastaron", msg)
         self.assertIn("reiniciar Claude", msg)  # se leen al partir
         self.assertIn("borrarlas de donde las configuró", msg)  # la opción o BC_COOKIES
+        self.assertIn("o el servidor, si corre aparte", msg)  # modo HTTP
+        self.assertNotIn("cf_clearance", msg)  # el valor de las cookies no sale en el error
         self.assertNotIn("Sigue con el navegador", msg)  # va justo después de "Si no tienes navegador"
         self.assertNotIn("ya no sirven", msg)  # puede que nunca hayan servido
         self.assertNotIn("renov", msg)  # no se le piden cookies nuevas al usuario

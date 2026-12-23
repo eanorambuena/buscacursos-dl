@@ -78,7 +78,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     except Exception as err:
         # Importó pero se cae al partir: la próxima vez se usa la anterior (o la instalada).
         # `updater` es el instalado: se pregunta por el archivo del servidor que quedó cargado.
-        copy = updater.copy_of(server.__file__)
+        copy = updater.copy_of(server.__file__) if auto else None
         if auto and copy is not None and not _client_gone(err) and \
                 time.monotonic() - started < STARTUP_GRACE:
             updater.mark_broken(copy, f"{type(err).__name__}: {err}")

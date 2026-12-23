@@ -124,7 +124,8 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
             ) from err
         stale = (" Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no "
                  "bastaron: puede que hayan vencido o que la UC no las acepte. Si el usuario quiere, "
-                 "puede borrarlas de donde las configuró y reiniciar Claude."
+                 "puede borrarlas de donde las configuró y reiniciar Claude (o el servidor, si corre "
+                 "aparte)."
                  if cfg.get("cookies") else "")
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
