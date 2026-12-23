@@ -1,6 +1,9 @@
-# Al empujar un tag vX.Y.Z, si todo pasa, publica en Releases el mismo
-# buscacursos-uc.mcpb que se probó en Windows. Corre también cada semana, para
-# detectar si una versión nueva de una dependencia rompe la instalación.
+# Al empujar un tag vX.Y.Z, si Windows y Linux pasan, publica en Releases las cuatro
+# extensiones: la liviana y la de Windows que se probaron en Windows, la de Linux que se
+# probó en Linux y la de macOS, armada en Linux y sin probar (GitHub casi nunca asigna un
+# runner de macOS a tiempo, así que ese job va aparte y la release no lo espera).
+# Corre también cada semana, para detectar si una versión nueva de una dependencia rompe
+# la instalación.
 #
 # Instala el servidor MCP como lo haría alguien en su computador, solo con uv:
 # sin el Python del runner (UV_PYTHON_PREFERENCE=only-managed), con la caché de
@@ -28,16 +31,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    defaults:
+    defaults: &bash
       run:
         shell: bash
-    env:
+    env: &entorno
       UV_PYTHON_PREFERENCE: only-managed
       SOURCE_ZIP: https://github.com/${{ github.repository }}/archive/${{ github.event.pull_request.head.sha || github.sha }}.zip
-    steps:
+    steps: &pasos
       - uses: actions/checkout@v4
 
       - name: Instalar uv con el instalador oficial (Windows)
@@ -128,6 +131,26 @@ jobs:
           name: buscacursos-uc.mcpb
           path: build/buscacursos-uc.mcpb
 
+      # Se arma también fuera de los tags, para enterarse antes de publicar si deja de armarse.
+      - name: Armar la extensión de macOS para la release
+        if: runner.os == 'Linux'
+        run: uv run --python 3.12 python scripts/build_mcpb_standalone.py macos
+
+      - name: Publicar la extensión de macOS como artefacto
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: build/buscacursos-uc-macos.mcpb
+
+  macos:
+    name: macos-latest
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults: *bash
+    env: *entorno
+    steps: *pasos
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: smoke
@@ -140,12 +163,24 @@ jobs:
         run: |
           test "$GITHUB_REF_NAME" = "v$(jq -r .version mcpb/manifest.json)" \
             || { echo "El tag $GITHUB_REF_NAME no coincide con la versión de mcpb/manifest.json"; exit 1; }
-      - name: Bajar la extensión validada y probada en Windows
+      - name: Bajar las extensiones
         uses: actions/download-artifact@v4
         with:
-          name: buscacursos-uc.mcpb
+          pattern: "{buscacursos-uc.mcpb,buscacursos-uc-windows.mcpb,buscacursos-uc-linux.mcpb,release-macos}"
+          merge-multiple: true
           path: build
+      # Si la release no existe se crea con sus archivos: gh la publica recién cuando subieron
+      # todos. Si ya existe (al crear el tag desde la página de GitHub, o al reintentar), se le
+      # agregan los que falten, sin pisar los que tenga.
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" build/buscacursos-uc.mcpb --generate-notes
+        run: |
+          archivos=(build/buscacursos-uc{,-windows,-macos,-linux}.mcpb)
+          if ya=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            for f in "${archivos[@]}"; do
+              grep -qxF "$(basename "$f")" <<< "$ya" || gh release upload "$GITHUB_REF_NAME" "$f"
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" "${archivos[@]}" --verify-tag --generate-notes
+          fi

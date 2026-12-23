@@ -5,7 +5,7 @@
 1. Ramos: recorre las siglas por prefijo (`refresh_catalogo.discover`) y guarda
    CARPETA/ramos/<carácter>.jsonl, un archivo por primer carácter de la sigla, y
    CARPETA/ramos/_.jsonl con las siglas con "_" de la foto actual (p. ej. UC_0001), que no
-   se encuentran por prefijo.
+   se encuentran por prefijo. Si Catálogo UC no devuelve alguna, se detiene y dice cuál.
 2. Requisitos: lee los de cada ramo que aún no esté en CARPETA/requisitos.jsonl y los agrega
    con la fecha de hoy.
 
@@ -66,11 +66,16 @@ def download_ramos(folder: Path) -> list:
     # Las siglas con "_" que ya están en la foto se buscan una por una.
     out = folder / "_.jsonl"
     if not out.exists():
-        known = (r["sigla"] for r in _jsonl_gz(SEED) if "_" in r["sigla"] and r["sigla"] not in found)
+        known = [r["sigla"] for r in _jsonl_gz(SEED) if "_" in r["sigla"] and r["sigla"] not in found]
         extra = [metadata(c) for s in known for c in catalogo_search(_CFG, s) if c["initials"] == s]
-        out.with_suffix(".tmp").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in extra),
-                                           encoding="utf-8")
-        out.with_suffix(".tmp").replace(out)
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in extra), encoding="utf-8")
+        missing = sorted(set(known) - {r["sigla"] for r in extra})
+        if missing:  # sin este aviso, la foto nueva volvería a los datos viejos de esos ramos
+            sys.exit(f"Catálogo UC no devolvió {', '.join(missing)}: vuelve a correrlo para reintentar (sigue "
+                     f"donde quedó). Si ya no existe en Catálogo UC, renombra {tmp} a {out.name}: la foto "
+                     "quedará con los datos anteriores de ese ramo.")
+        tmp.replace(out)
         print(f"ramos con _: {len(extra)}", flush=True)
     return sorted(found | {r["sigla"] for r in _jsonl(out)})
 
