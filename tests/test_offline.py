@@ -269,10 +269,12 @@ class McpServerTest(unittest.TestCase):
 
         La página llega por `requests`, así que el error es el que arman `request.get_text` y
         los scrapers de verdad, con las URLs que consultan.
+        Sin cookies, aunque quien corre las pruebas tenga BC_COOKIES en su entorno.
         """
         page = mock.Mock(status_code=403, text=CHALLENGE)
         with mock.patch.object(request.requests, "get", return_value=page), \
                 mock.patch.object(request.requests, "post", return_value=page), \
+                mock.patch.dict(mcp_server._LIVE, {"cookies": None}), \
                 mock.patch.multiple(mcp_server, **patches) if patches else mock.patch.dict({}), \
                 self.assertRaises(ToolError) as ctx:
             call()
@@ -351,8 +353,8 @@ class McpServerTest(unittest.TestCase):
     def test_challenge_on_quota_falls_back_to_the_nrc_search(self):
         # El fragmento AJAX de vacantes abierto solo puede verse vacío: se da también la búsqueda.
         msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
-        self.assertIn("si sale vacía, busca el NRC en https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026 "
-                      "y mira ahí sus vacantes", msg)
+        self.assertIn("si sale vacía, abre https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026 "
+                      "y mira ahí el detalle de vacantes por escuela del NRC", msg)
         self.assertNotIn("y abre ahí", msg)
 
     def test_challenge_gives_the_user_the_page_a_person_can_read(self):
@@ -364,13 +366,23 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233 "
                       "al usuario", msg)
 
-    def test_challenge_with_cookies_set_says_they_no_longer_work(self):
-        # Quien configuró "Cookies de Buscacursos" debe saber que vencieron; sin cookies no se nombran.
+    def test_blank_or_unfilled_cookies_count_as_none(self):
+        # Una opción vacía puede llegar como espacios o como el marcador sin reemplazar.
+        for raw in (None, "", "   ", "${user_config.bc_cookies}"):
+            self.assertIsNone(mcp_server._cookies(raw), raw)
+        self.assertEqual(mcp_server._cookies(" cf_clearance=1 "), "cf_clearance=1")
+
+    def test_challenge_with_cookies_set_says_they_did_not_help(self):
+        # Quien configuró cookies debe saber que no bastaron, sin que se le pidan otras; sin cookies no se nombran.
         def blocked(cfg, *args):
             raise request.BotChallengeError("x")
         with self.assertRaises(ToolError) as ctx:
             mcp_server._scrape(blocked, {**mcp_server._LIVE, "cookies": "cf_clearance=1"})
-        self.assertIn("Las cookies de la opción «Cookies de Buscacursos» ya no sirven", str(ctx.exception))
+        msg = str(ctx.exception)
+        self.assertIn("Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no bastaron", msg)
+        self.assertIn("reiniciar Claude", msg)  # se leen al partir
+        self.assertNotIn("ya no sirven", msg)  # puede que nunca hayan servido
+        self.assertNotIn("renov", msg)  # no se le piden cookies nuevas al usuario
         with self.assertRaises(ToolError) as ctx:
             mcp_server._scrape(blocked, {**mcp_server._LIVE, "cookies": None})
         self.assertNotIn("cookie", str(ctx.exception).lower())
@@ -397,6 +409,9 @@ class McpServerTest(unittest.TestCase):
         self.assertIn("Las funciones de Buscacursos (bc_search, bc_periods y banner_quota) pueden lanzar "
                       "BotChallengeError", guide)
         self.assertNotIn("banner_quota(cfg, nrc, periodo) (", guide)
+        self.assertNotIn("(banner_quota, a menudo)", guide)
+        # banner_quota abre el fragmento AJAX, que puede verse vacío: el respaldo es la búsqueda del NRC.
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=AAAA-S&cxml_nrc=NRC", guide)
         for line in mcp_server._RECETA_HELPERS.splitlines():
             if "BotChallengeError" in line or "Claude in Chrome" in line:
                 self.assertLessEqual(len(line), 100, line)
@@ -410,6 +425,8 @@ class McpServerTest(unittest.TestCase):
                               "https://catalogo.uc.cl/index.php?Itemid=378", {"sigla": "IIC2233"})
         # Esa URL es el formulario vacío: los datos aparecen al repetir la búsqueda.
         self.assertIn("abre https://catalogo.uc.cl/index.php?Itemid=378 en un navegador y repite ahí la búsqueda",
+                      str(ctx.exception))
+        self.assertIn("pide a una persona que abra ese enlace, repita ahí la búsqueda y copie lo que ve",
                       str(ctx.exception))
         self.assertNotIn("lee ahí los datos", str(ctx.exception))
         self.assertNotIn("sigla", str(ctx.exception))

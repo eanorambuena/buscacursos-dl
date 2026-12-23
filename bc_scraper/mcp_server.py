@@ -53,7 +53,14 @@ _CATALOG = {**_FAST, "disable-cache": True}
 _REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
 _TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo por A-Z (medido sobre el seed)
 # Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
-_LIVE = {**_FAST, "cookies": os.environ.get("BC_COOKIES") or None, "disable-cache": True}
+def _cookies(raw: Optional[str]) -> Optional[str]:
+    """BC_COOKIES tal como llega; vacía, solo espacios o el marcador sin reemplazar de la
+    opción de la extensión (`${user_config.bc_cookies}`) cuentan como sin cookies."""
+    raw = (raw or "").strip()
+    return None if not raw or raw.startswith("${") else raw
+
+
+_LIVE = {**_FAST, "cookies": _cookies(os.environ.get("BC_COOKIES")), "disable-cache": True}
 
 _MAX_RESULTS = 200
 # Hay siglas con guion bajo, como UC_0001 (Actividades Universitarias). Es seguro en la URL.
@@ -113,8 +120,10 @@ def _scrape(fn: Callable[..., T], cfg: dict, *args: Any, page: str = _BUSCACURSO
                 "Catálogo UC bloqueó la consulta con su verificación anti-bots. "
                 "Reintenta en unos minutos."
             ) from err
-        stale = (" Las cookies de la opción «Cookies de Buscacursos» ya no sirven: el usuario "
-                 "puede renovarlas o borrarlas." if cfg.get("cookies") else "")
+        stale = (" Las cookies configuradas (opción «Cookies de Buscacursos» o BC_COOKIES) no "
+                 "bastaron: puede que hayan vencido o que la UC no las acepte. Sigue con el "
+                 "navegador; si el usuario quiere, puede borrarlas de la opción y reiniciar Claude."
+                 if cfg.get("cookies") else "")
         raise ToolError(
             "Buscacursos le pidió su verificación anti-bots a este computador y no entregó los "
             f"datos. Abre {page} con el navegador que tengas (Claude in Chrome o el navegador "
@@ -500,9 +509,11 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
 - from bc_scraper.scraper.banner import banner_quota: banner_quota(cfg, nrc, periodo) -> vacantes
   por escuela.
 - Las funciones de Buscacursos (bc_search, bc_periods y banner_quota) pueden lanzar
-  BotChallengeError si Buscacursos pide su verificación anti-bots (banner_quota, a menudo): abre
-  la página que nombra el error con el navegador que tengas (Claude in Chrome o el navegador
-  integrado de Claude) y lee ahí los datos.
+  BotChallengeError si Buscacursos pide su verificación anti-bots (banner_quota es la que más la
+  pide): abre la página que nombra el error con el navegador que tengas (Claude in Chrome o el
+  navegador integrado de Claude) y lee ahí los datos. La de banner_quota puede verse vacía: usa
+  entonces https://buscacursos.uc.cl/?cxml_semestre=AAAA-S&cxml_nrc=NRC y mira ahí el detalle de
+  vacantes por escuela del NRC.
 - from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
   listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
   = discover(cfg, prefijo), listos para upsert.
@@ -641,8 +652,8 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
                                "sus vacantes")
     search = search_url(nrc, periodo, nrc=True)
     quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo), user_page=search,
-                    what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, busca el NRC en "
-                         f"{search} y mira ahí sus vacantes)")
+                    what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, abre {search} "
+                         "y mira ahí el detalle de vacantes por escuela del NRC)")
     return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
 
 
