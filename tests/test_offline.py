@@ -236,10 +236,19 @@ class McpServerTest(unittest.TestCase):
         self.assertNotIn("req", result["cursos"]["IIC1103"])
 
     def test_catalog_search_by_name(self):
-        with mock.patch.object(search_catalogo, "post_text", return_value="x" * 1000) as post:
-            mcp_server.buscar_en_catalogo(nombre="programación")
+        page = "<html>No hubo resultados en la busqueda" + " " * 1000 + "</html>"
+        with mock.patch.object(search_catalogo, "post_text", return_value=page) as post:
+            self.assertEqual(mcp_server.buscar_en_catalogo(nombre="programación")["total"], 0)
         self.assertEqual(post.call_args.args[2]["nom_curso"], "programación")
         self.assertEqual(post.call_args.args[2]["sigla"], "")
+
+    def test_a_cut_buscacursos_page_is_not_a_course_without_sections(self):
+        with mock.patch.object(search, "sleep"), mock.patch.object(search, "get_text", return_value="corta"):
+            self.assertEqual(search.bc_search({}, "IIC2233", "2026-1"), [])  # la CLI, como siempre
+            with mock.patch.object(mcp_server, "bc_periods",
+                                   return_value=[{"periodo": "2026-1", "nombre": "2026-1", "actual": True}]), \
+                    self.assertRaisesRegex(ToolError, "página cortada"):
+                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1")
 
     def test_catalog_search_is_bounded(self):
         rows = [{"initials": f"IIC{i:04}", "name": "Ramo", "credits": 10, "school": "Ingeniería",
@@ -401,6 +410,8 @@ class McpServerTest(unittest.TestCase):
         self.assertNotIn("Sigue con el navegador", msg)  # va justo después de "Si no tienes navegador"
         self.assertNotIn("ya no sirven", msg)  # puede que nunca hayan servido
         self.assertNotIn("renov", msg)  # no se le piden cookies nuevas al usuario
+        self.assertIn("Para seguir no hace falta tocarlas", msg)
+        self.assertIn("y no solo las vacantes", msg)  # las vacantes se bloquean también con cookies buenas
         with self.assertRaises(ToolError) as ctx:
             mcp_server._scrape(blocked, {**mcp_server._LIVE, "cookies": None})
         self.assertNotIn("cookie", str(ctx.exception).lower())
@@ -436,6 +447,8 @@ class McpServerTest(unittest.TestCase):
         # Para Catálogo UC, la guía remite al error, que dice qué abrir y qué repetir.
         self.assertIn("Las de Catálogo UC también pueden lanzarlo, rara vez: haz lo que dice el error "
                       "o reintenta más tarde", guide)
+        # Qué funciones revisan que la página llegue entera, y cuáles no.
+        self.assertIn("bc_periods y banner_quota no la revisan", guide)
         for line in mcp_server._RECETA_HELPERS.splitlines():
             if "BotChallengeError" in line or "Claude in Chrome" in line:
                 self.assertLessEqual(len(line), 100, line)

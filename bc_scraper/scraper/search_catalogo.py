@@ -1,3 +1,4 @@
+from html import unescape
 from html.parser import HTMLParser
 from time import sleep
 from .request import post_text
@@ -8,6 +9,7 @@ log = logging.getLogger("scraper")
 
 # Celda «Descripción» de la lista: una tabla oculta con <strong>etiqueta:</strong> y <span>valor</span>.
 _DESCRIPTION_LABELS = {"Nombre en inglés:": "english_name", "Descripción:": "description"}
+_NO_RESULTS = "No hubo resultados"
 
 
 class _CatalogoParser(HTMLParser):
@@ -45,11 +47,11 @@ class _CatalogoParser(HTMLParser):
         elif self.value is not None and tag == "br":
             self.value += "\n"
         elif self.value is not None:  # Catálogo UC usa <...> como comillas: "la <Comedia> de Dante"
-            self.value += self.get_starttag_text()
+            self.value += unescape(self.get_starttag_text())
 
     def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]):
-        self.handle_starttag(tag, attrs)  # <BR/>: un salto, no dos (no pasa por handle_endtag)
-        if tag != "br":
+        self.handle_starttag(tag, attrs)
+        if tag in ("tr", "td", "strong", "span"):  # los demás no se cierran: <BR/> es un salto, no dos
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str):
@@ -75,6 +77,8 @@ class _CatalogoParser(HTMLParser):
                 else:
                     self.process_course()
             self.nested -= 1
+        elif self.value is not None:  # el cierre de un <...> del texto (HTMLParser lo da en minúsculas)
+            self.value += f"</{tag}>"
 
     def handle_data(self, data: str):
         if self.label is not None:
@@ -99,9 +103,21 @@ class _CatalogoParser(HTMLParser):
         self.courses.append(course)
 
 
+def _parse(resp: str, strict: bool) -> Tuple[List[Dict[str, Union[str, bool, int]]], bool]:
+    """Los ramos de la página, y si llegó entera (sin ramos, Catálogo UC dice que no hay)."""
+    parser = _CatalogoParser()
+    try:
+        parser.feed(resp)
+    except (IndexError, ValueError):  # una tabla que no es la de ramos
+        if strict:
+            return [], False
+        raise
+    return parser.courses, "</html>" in resp and (bool(parser.courses) or _NO_RESULTS in resp)
+
+
 # Search
 def catalogo_search(cfg, query: str, name: str = ""):
-    parser = _CatalogoParser()
+    strict = bool(cfg.get("raise-on-bad-page"))
     url = f"https://catalogo.uc.cl/index.php?Itemid=378"
     params = {
         "cod_unidad_academ": "",
@@ -115,12 +131,18 @@ def catalogo_search(cfg, query: str, name: str = ""):
         "Itemid": "378",
     }
     resp = post_text(cfg, url, params)
+    courses, whole = _parse(resp, strict) if len(resp) >= 1000 else ([], False)
 
     # Check valid response
-    if len(resp) < 1000:
+    for attempt in range(1, max(2, cfg.get("tries", 2)) if strict else 2):
+        if whole or not strict and len(resp) >= 1000:
+            break
         log.warn("Too many request prevention")
-        sleep(5)
+        sleep(5 * attempt)
         resp = post_text({**cfg, "refresh": True}, url, params)
+        courses, whole = _parse(resp, strict)
 
-    parser.feed(resp)
-    return parser.courses
+    if strict and not whole:  # cortada o de error: no es "sin resultados"
+        raise Exception("Catálogo UC respondió algo que no es una lista de ramos completa "
+                        f"({len(resp)} caracteres) al buscar {f'{query} {name}'.strip()!r}")
+    return courses

@@ -48,7 +48,7 @@ CREATE INDEX equivalencias_sigla ON equivalencias (sigla);
 CREATE INDEX equivalencias_equivalente ON equivalencias (equivalente);
 """
 # Siglas dentro de un texto de requisitos, p. ej. "(MAT1610 y FIS1513(c)) o MAT1620".
-_SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
+_SIGLA_EN_TEXTO = re.compile(r"\b([A-Z]{2,4}_?[0-9]{3,4}[A-Z]{0,2})(\(c\))?")
 _COMPACT_EVERY = 20000  # líneas de sobra en el overlay antes de reescribirlo
 _COMPACT_PROGRAMS = 2000  # lo mismo en el de programas (unos 5 mil caracteres por línea)
 PROGRAM_FIELDS = ("sigla", "programa", "actualizado")
