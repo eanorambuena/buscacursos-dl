@@ -518,7 +518,8 @@ _RECETA_HELPERS = """Lo que una receta puede importar (cfg = {"tries": 2, "timeo
   navegador integrado de Claude) y lee ahí los datos. La de banner_quota puede verse vacía: usa
   entonces https://buscacursos.uc.cl/?cxml_semestre=AAAA-S&cxml_nrc=NRC y mira ahí el detalle de
   vacantes por escuela del NRC. Sin navegador, dale al usuario esa búsqueda del NRC, no la página
-  de banner_quota. Las de Catálogo UC también pueden lanzarlo, rara vez: reintenta más tarde.
+  de banner_quota. Las de Catálogo UC también pueden lanzarlo, rara vez: haz lo que dice el error
+  o reintenta más tarde.
 - from bc_scraper.actions.refresh_catalogo import requirements, discover: registro de requisitos
   listo para upsert = requirements(cfg, sigla); ramos (sigla, nombre, créditos...) con un prefijo
   = discover(cfg, prefijo), listos para upsert.

@@ -381,9 +381,10 @@ class McpServerTest(unittest.TestCase):
         for raw, expected in (("${user_config.bc_cookies}", "None"), ("  ", "None"),
                               (" cf_clearance=1 ", "'cf_clearance=1'")):
             env = {**os.environ, "BC_COOKIES": raw, "BC_AUTOUPDATE": "0"}
-            out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True,
-                                 text=True, check=True).stdout.strip()
-            self.assertEqual(out, expected, raw)
+            done = subprocess.run([sys.executable, "-c", probe], cwd=DistributionTest.ROOT, env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.strip(), expected, raw)
 
     def test_challenge_with_cookies_set_says_they_did_not_help(self):
         # Quien configuró cookies debe saber que no bastaron, sin que se le pidan otras; sin cookies no se nombran.
@@ -432,7 +433,9 @@ class McpServerTest(unittest.TestCase):
         from bc_scraper.scraper.search import search_url
         self.assertIn(search_url("NRC", "AAAA-S", nrc=True), guide)
         self.assertIn("Sin navegador, dale al usuario esa búsqueda", guide)  # no el fragmento AJAX
-        self.assertIn("Las de Catálogo UC también pueden lanzarlo", guide)
+        # Para Catálogo UC, la guía remite al error, que dice qué abrir y qué repetir.
+        self.assertIn("Las de Catálogo UC también pueden lanzarlo, rara vez: haz lo que dice el error "
+                      "o reintenta más tarde", guide)
         for line in mcp_server._RECETA_HELPERS.splitlines():
             if "BotChallengeError" in line or "Claude in Chrome" in line:
                 self.assertLessEqual(len(line), 100, line)

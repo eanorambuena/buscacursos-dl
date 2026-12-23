@@ -141,9 +141,11 @@ def _extract(blob: bytes, version: str) -> Path:
     return final
 
 
-def copy_of(module_file: str) -> Optional[Path]:
+def copy_of(module_file: Optional[str]) -> Optional[Path]:
     """La copia descargada a la que pertenece `module_file`, un archivo directamente dentro
     de bc_scraper/ como mcp_server.py, no de un subpaquete (None si es del paquete instalado)."""
+    if not module_file:
+        return None
     here = Path(module_file).resolve().parent.parent
     return here if here.parent == code_dir().resolve() else None
 
