@@ -589,6 +589,10 @@ _CATALOGO_LIST = """<table class="tablesorter"><thead><tr><th>ESCUELA</th><th>SI
 \t\t<td>r</td><td>p</td><td>b</td></tr>
 </tbody></table>"""
 
+_CATALOGO_PAGE = f"<html><body>{_CATALOGO_LIST}{' ' * 1000}</body></html>"
+_CATALOGO_EMPTY = f"<html><body><div>No hubo resultados en la busqueda</div>{' ' * 1000}</body></html>"
+_ERROR_PAGE = f"<html><body><h1>Error</h1>{'x' * 5000}</body></html>"
+
 
 class CatalogoDescriptionTest(unittest.TestCase):
     """Catálogo UC trae, en la lista de ramos, el nombre en inglés y la descripción de cada uno."""
@@ -624,17 +628,39 @@ class CatalogoDescriptionTest(unittest.TestCase):
 
     def test_a_page_that_is_not_a_course_list_is_an_error_only_if_asked(self):
         from bc_scraper.scraper import search_catalogo
-        empty = "<div>No hubo resultados en la busqueda</div>" + " " * 1000
+        cut = (_CATALOGO_PAGE[:_CATALOGO_PAGE.index("MAT1610")] + " " * 1000)  # alcanzó a traer un ramo
         with mock.patch.object(search_catalogo, "sleep"):
-            for page in ("", "<h1>Error</h1>" + "x" * 5000):  # cortada dos veces, y una página de error
+            for page, siglas in (("", []), (_ERROR_PAGE, []), (cut, ["IIC2233"])):
                 with mock.patch.object(search_catalogo, "post_text", return_value=page):
-                    self.assertEqual(search_catalogo.catalogo_search({}, "M"), [])  # la CLI, como siempre
-                    with self.assertRaisesRegex(Exception, "no es una lista de ramos.*'M'"):
+                    found = search_catalogo.catalogo_search({}, "M")  # la CLI, como siempre
+                    self.assertEqual([c["initials"] for c in found], siglas)
+                    with self.assertRaisesRegex(Exception, "no es una lista de ramos completa.*'M'"):
                         search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
-        for page, siglas in ((empty, []), (_CATALOGO_LIST + " " * 1000, ["IIC2233", "MAT1610"])):
-            with mock.patch.object(search_catalogo, "post_text", return_value=page):
+        for page, siglas in ((_CATALOGO_EMPTY, []), (_CATALOGO_PAGE, ["IIC2233", "MAT1610"])):
+            with mock.patch.object(search_catalogo, "post_text", return_value=page) as post:
                 found = search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
             self.assertEqual([c["initials"] for c in found], siglas)
+            self.assertEqual(post.call_count, 1)
+
+    def test_a_bad_page_is_asked_once_more_before_the_error(self):
+        from bc_scraper.scraper import search_catalogo
+        strict = {"raise-on-bad-page": True}
+        for cfg, first, asked in ((strict, _ERROR_PAGE, 2), (strict, "", 2), ({}, "", 2), ({}, _ERROR_PAGE, 1)):
+            with mock.patch.object(search_catalogo, "sleep"), \
+                    mock.patch.object(search_catalogo, "post_text", side_effect=[first, _CATALOGO_PAGE]) as post:
+                found = search_catalogo.catalogo_search(cfg, "M")
+            self.assertEqual((len(found), post.call_count), (2 if asked == 2 else 0, asked))
+            if asked == 2:  # sin la página mala que haya quedado guardada
+                self.assertTrue(post.call_args.args[0]["refresh"])
+
+    def test_a_download_waits_longer_each_time_before_giving_up(self):
+        from bc_scraper.scraper import search_catalogo
+        for tries, waits in ((5, [5, 10, 15, 20]), (2, [5]), (1, [5])):
+            with mock.patch.object(search_catalogo, "sleep") as sleep, \
+                    mock.patch.object(search_catalogo, "post_text", return_value=_ERROR_PAGE), \
+                    self.assertRaisesRegex(Exception, "no es una lista de ramos completa"):
+                search_catalogo.catalogo_search({"raise-on-bad-page": True, "tries": tries}, "M")
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], waits)
 
     def test_text_between_angle_quotes_is_kept_whole(self):
         # Catálogo UC usa <...> como comillas: con entidades, y con un cierre como </Comedia>.
@@ -647,7 +673,7 @@ class CatalogoDescriptionTest(unittest.TestCase):
     def test_a_bad_page_answers_from_the_cache_and_does_not_say_there_are_no_courses(self):
         from bc_scraper.scraper import search_catalogo
         cache, _ = _fresh_cache()
-        for page in ("", "<h1>Error</h1>" + "x" * 5000):
+        for page in ("", _ERROR_PAGE, _CATALOGO_PAGE[:-len("</html>")]):
             with mock.patch.object(mcp_server, "_cache_instance", cache), \
                     mock.patch.object(search_catalogo, "sleep"), \
                     mock.patch.object(search_catalogo, "post_text", return_value=page):
@@ -692,7 +718,7 @@ class CatalogoDescriptionTest(unittest.TestCase):
         from bc_scraper.scraper import search_catalogo
         cache, _ = _fresh_cache()
         with mock.patch.object(mcp_server, "_cache_instance", cache):
-            with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_LIST + " " * 1000), \
+            with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_PAGE), \
                     mock.patch.object(mcp_server, "catalogo_search", search_catalogo.catalogo_search):
                 ramos = mcp_server.buscar_en_catalogo(sigla="IIC2233")["ramos"]
             # La descripción puede ser larga: la búsqueda (hasta 200 ramos) no la trae; queda en el caché.
@@ -2077,7 +2103,7 @@ class DescargarCatalogoTest(unittest.TestCase):
         self.assertEqual(self._searched(), ["UC_0002"])
 
     def test_a_missing_sigla_with_underscore_stops_the_download_and_is_retried(self):
-        full, self.catalog["UC_0001"] = self.catalog["UC_0001"], []  # la UC respondió una página corta
+        full, self.catalog["UC_0001"] = self.catalog["UC_0001"], []  # la UC dice que no hay resultados
         with self.assertRaises(SystemExit) as stop:
             self.script.download_ramos(self.ramos)
         self.assertIn("no devolvió UC_0001:", str(stop.exception))
@@ -2097,18 +2123,34 @@ class DescargarCatalogoTest(unittest.TestCase):
     def test_a_bad_page_does_not_mark_a_letter_as_done(self):
         from bc_scraper.actions import refresh_catalogo
         from bc_scraper.scraper import search_catalogo
-        empty = "<div>No hubo resultados en la busqueda</div>" + " " * 1000
-        pages = {"I": _CATALOGO_LIST + " " * 1000, "M": ""}  # la UC responde cortado a la M
+        cut = _CATALOGO_PAGE[:_CATALOGO_PAGE.index("MAT1610")]
+        pages = {"I": _CATALOGO_PAGE, "M": cut}  # la UC responde cortado a la M
         with mock.patch.object(self.script, "discover", refresh_catalogo.discover), \
                 mock.patch.object(search_catalogo, "sleep"), \
                 mock.patch.object(search_catalogo, "post_text",
-                                  lambda cfg, url, params: pages.get(params["sigla"], empty)):
+                                  lambda cfg, url, params: pages.get(params["sigla"], _CATALOGO_EMPTY)):
             with self.assertRaisesRegex(Exception, "no es una lista de ramos"):
                 self.script.download_ramos(self.ramos)
             self.assertTrue((self.ramos / "I.jsonl").exists())
             self.assertFalse((self.ramos / "M.jsonl").exists())
             pages["M"] = pages["I"]
             self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "MAT1610", "UC_0001", "UC_0002"])
+
+    def test_a_bad_page_does_not_mark_the_siglas_with_underscore_as_done(self):
+        from bc_scraper.scraper import search_catalogo
+        with mock.patch.object(self.script, "catalogo_search", search_catalogo.catalogo_search), \
+                mock.patch.object(search_catalogo, "sleep"), \
+                mock.patch.object(search_catalogo, "post_text", return_value=_ERROR_PAGE), \
+                self.assertRaisesRegex(Exception, "no es una lista de ramos completa.*'UC_0001'"):
+            self.script.download_ramos(self.ramos)
+        self.assertFalse((self.ramos / "_.jsonl").exists())
+
+    def test_when_it_stops_it_says_what_to_do(self):
+        with mock.patch.object(self.script, "discover", side_effect=ValueError("página cortada")), \
+                mock.patch.object(sys, "argv", ["descargar_catalogo.py", str(self.tmp), "--solo-ramos"]), \
+                self.assertRaises(SystemExit) as stop:
+            self.script.main()
+        self.assertRegex(str(stop.exception), "^ValueError: página cortada.*vuelve a correrlo")
 
 
 if __name__ == "__main__":

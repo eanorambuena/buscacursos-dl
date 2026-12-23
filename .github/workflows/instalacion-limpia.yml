@@ -182,7 +182,8 @@ jobs:
             for f in "${archivos[@]}"; do
               grep -qxF "$(basename "$f")" <<< "$ya" || gh release upload "$GITHUB_REF_NAME" "$f" --clobber
             done
-            if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != false ]; then
+            borrador=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+            if [ "$borrador" != false ]; then
               echo "::error::La release $GITHUB_REF_NAME sigue en borrador: revísala y publícala desde la página de GitHub."
               exit 1
             fi

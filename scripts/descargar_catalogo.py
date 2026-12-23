@@ -10,7 +10,8 @@
    con la fecha de hoy.
 
 Se puede cortar y volver a correr: sigue donde quedó. Si Catálogo UC responde una página cortada
-o de error, se detiene sin dar por hecha esa letra. Con todo descargado:
+o de error, la vuelve a pedir con esperas; si no se arregla, se detiene sin dar por hecha esa letra.
+Con todo descargado:
 
     python scripts/build_catalog_seed.py --descarga CARPETA
 
@@ -122,7 +123,11 @@ def main() -> None:
     parser.add_argument("--hilos", type=int, default=6)
     parser.add_argument("--solo-ramos", action="store_true", help="no descargar requisitos")
     args = parser.parse_args()
-    siglas = download_ramos(args.carpeta / "ramos")
+    try:
+        siglas = download_ramos(args.carpeta / "ramos")
+    except Exception as err:
+        sys.exit(f"{type(err).__name__}: {err}. Se detuvo sin dar por hecha esa letra: vuelve a correrlo "
+                 "para seguir donde quedó.")
     print(f"ramos: {len(siglas)}", flush=True)
     if not args.solo_ramos:
         download_requisitos(args.carpeta / "requisitos.jsonl", siglas, args.hilos)

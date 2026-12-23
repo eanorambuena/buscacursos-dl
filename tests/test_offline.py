@@ -236,7 +236,7 @@ class McpServerTest(unittest.TestCase):
         self.assertNotIn("req", result["cursos"]["IIC1103"])
 
     def test_catalog_search_by_name(self):
-        page = "No hubo resultados en la busqueda" + " " * 1000
+        page = "<html>No hubo resultados en la busqueda" + " " * 1000 + "</html>"
         with mock.patch.object(search_catalogo, "post_text", return_value=page) as post:
             self.assertEqual(mcp_server.buscar_en_catalogo(nombre="programación")["total"], 0)
         self.assertEqual(post.call_args.args[2]["nom_curso"], "programación")

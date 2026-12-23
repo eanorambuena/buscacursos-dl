@@ -102,7 +102,7 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `listar_periodos`, `buscar_secciones` y `obtener_vacantes` ante la verificación anti-bots → error con la página de Buscacursos (la búsqueda o las vacantes del NRC; el buscador si falta el periodo) y qué leer en ella, para que Claude la abra en el navegador del usuario (Claude in Chrome o el navegador integrado), sin pedir cookies.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 186 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 190 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 
