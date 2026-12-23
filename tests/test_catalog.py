@@ -1766,10 +1766,17 @@ class UpdaterTest(unittest.TestCase):
         other_tmp = self.dir / "codigo" / f".{v2}.999.{int(__import__('time').time())}"
         other_tmp.mkdir()  # otro servidor a medio descargar
         self.remote = {"version": v2, "zip": _zip(v2)}
-        with mock.patch.object(updater, "_running_copy", return_value=running):
+        with mock.patch.object(updater, "running_copy", return_value=running):
             self.assertEqual(updater.check(force=True)["version_descargada"], v2)
         self.assertTrue((running / "bc_scraper" / "__init__.py").exists())
         self.assertTrue(other_tmp.exists())
+
+    def test_copy_of_tells_a_download_from_the_installed_code(self):
+        # El lanzador y el huevo BOND007 preguntan lo mismo: ¿este código es una copia descargada?
+        copy = self.dir / "codigo" / "9.9.9"
+        self.assertEqual(updater.copy_of(str(copy / "bc_scraper" / "mcp_server.py")), copy.resolve())
+        self.assertIsNone(updater.copy_of(updater.__file__))  # el paquete instalado
+        self.assertIsNone(updater.running_copy())
 
     def test_a_version_that_does_not_start_is_not_retried_every_start(self):
         newer = _bump(__version__, 1)
