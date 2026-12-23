@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from bc_scraper.scraper.programs import clean_program, get_program  # noqa: E402
 
-_CFG = {"disable-cache": True, "raise-on-challenge": True, "tries": 5, "timeout": 30}
+_CFG = {"disable-cache": True, "raise-on-challenge": True, "raise-on-bad-page": True, "tries": 5, "timeout": 30}
 _SEED = ROOT / "bc_scraper" / "data" / "catalogo.jsonl.gz"
 
 

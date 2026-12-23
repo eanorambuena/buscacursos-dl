@@ -133,6 +133,17 @@ def get_text(cfg, query: str) -> str:
     return get_text_raw(cfg, query, key, fetch)
 
 
+def get_page(cfg, url: str) -> str:
+    """Una página de Catálogo UC, que siempre termina en `</html>`. Con `cfg["raise-on-bad-page"]`, si
+    llega cortada se vuelve a pedir, y si sigue cortada es un error; sin la opción, se entrega igual."""
+    resp = get_text(cfg, url)
+    if cfg.get("raise-on-bad-page") and "</html>" not in resp:
+        resp = get_text({**cfg, "refresh": True}, url)
+        if "</html>" not in resp:
+            raise Exception(f"Catálogo UC respondió una página cortada ({len(resp)} caracteres)")
+    return resp
+
+
 def post_text(cfg, url: str, form_params: Dict[str, str]):
     cookies = cfg.get("cookies")
     key = make_key({

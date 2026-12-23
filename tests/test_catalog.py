@@ -653,6 +653,17 @@ class CatalogoDescriptionTest(unittest.TestCase):
             if asked == 2:  # sin la página mala que haya quedado guardada
                 self.assertTrue(post.call_args.args[0]["refresh"])
 
+    def test_an_error_page_with_another_table_is_asked_again(self):
+        from bc_scraper.scraper import search_catalogo
+        table = _ERROR_PAGE.replace("<h1>", "<table><tr><td>a</td></tr><tr><td>b</td></tr></table><h1>")
+        with mock.patch.object(search_catalogo, "sleep"), \
+                mock.patch.object(search_catalogo, "post_text", return_value=table) as post:
+            with self.assertRaisesRegex(Exception, "no es una lista de ramos completa"):
+                search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
+            self.assertEqual(post.call_count, 2)
+            with self.assertRaises(IndexError):  # la CLI, como siempre
+                search_catalogo.catalogo_search({}, "M")
+
     def test_a_download_waits_longer_each_time_before_giving_up(self):
         from bc_scraper.scraper import search_catalogo
         for tries, waits in ((5, [5, 10, 15, 20]), (2, [5]), (1, [5])):
@@ -753,6 +764,44 @@ class StaleWhileRevalidateTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.cache = cache
+
+    def test_a_cut_page_does_not_replace_the_saved_program_or_requirements(self):
+        from bc_scraper.scraper import programs, request, requirements
+        cut = {"programa": "<html><pre>CURSO : CALC", "requisitos": "<html>" + "<span>(IIC1</span>" * 4}
+        program, saved = self.cache.program("MAT1610"), self.cache.get("MAT1620")
+
+        def get_text(cfg, url):
+            return next(page for view, page in cut.items() if f"view={view}" in url)
+
+        with mock.patch.object(request, "get_text", side_effect=get_text) as get:
+            for result in (mcp_server.obtener_programa("MAT1610"), mcp_server.obtener_requisitos("MAT1620")):
+                self.assertEqual(result["fuente"], "caché local")
+                self.assertIn("página cortada", result["aviso"])
+            with self.assertRaisesRegex(ToolError, "página cortada"):  # sin copia guardada
+                mcp_server.obtener_programa("MAT1620")
+            self.assertEqual((self.cache.program("MAT1610"), self.cache.get("MAT1620")), (program, saved))
+            get.reset_mock()  # la CLI, como siempre
+            self.assertEqual(programs.get_program({}, "MAT1610"), "CURSO : CALC")
+            self.assertEqual(requirements.get_requirements({}, "MAT1620"), ("(IIC1",) * 4)
+            self.assertEqual(get.call_count, 2)
+
+    def test_a_cut_page_is_asked_again_without_the_saved_answer(self):
+        from bc_scraper.scraper import programs, request
+        whole = "<html><pre>CURSO : CALCULO I</pre></html>"
+        with mock.patch.object(request, "get_text", side_effect=["<html><pre>CUR", whole]) as get:
+            self.assertEqual(programs.get_program({"raise-on-bad-page": True}, "MAT1610"), "CURSO : CALCULO I")
+        self.assertEqual([bool(c.args[0].get("refresh")) for c in get.call_args_list], [False, True])
+
+    def test_the_downloads_for_the_snapshot_reject_cut_pages(self):
+        import importlib.util
+        from bc_scraper.scraper import request
+        for name in ("descargar_programas", "descargar_catalogo"):
+            spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+            script = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(script)
+            with mock.patch.object(request, "get_text", return_value="<html><pre>CUR"), \
+                    self.assertRaisesRegex(Exception, "página cortada"):
+                request.get_page(script._CFG, "https://catalogo.uc.cl/")
 
     def test_live_value_replaces_the_cached_one(self):
         live = ("MAT1610 o MAT1107", "No tiene", "No tiene", "(MAT1512)")

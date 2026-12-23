@@ -447,6 +447,8 @@ class McpServerTest(unittest.TestCase):
         # Para Catálogo UC, la guía remite al error, que dice qué abrir y qué repetir.
         self.assertIn("Las de Catálogo UC también pueden lanzarlo, rara vez: haz lo que dice el error "
                       "o reintenta más tarde", guide)
+        # Qué funciones revisan que la página llegue entera, y cuáles no.
+        self.assertIn("bc_periods y banner_quota no la revisan", guide)
         for line in mcp_server._RECETA_HELPERS.splitlines():
             if "BotChallengeError" in line or "Claude in Chrome" in line:
                 self.assertLessEqual(len(line), 100, line)

@@ -1,4 +1,4 @@
-from .request import get_text
+from .request import get_page
 from html.parser import HTMLParser
 
 
@@ -31,5 +31,5 @@ class _RequirementsParser(HTMLParser):
 def get_requirements(cfg, initials):
     parser = _RequirementsParser()
     query = f"https://catalogo.uc.cl/index.php?tmpl=component&view=requisitos&sigla={initials}"
-    text = get_text(cfg, query)
+    text = get_page(cfg, query)
     return parser.process(text)

@@ -103,16 +103,21 @@ class _CatalogoParser(HTMLParser):
         self.courses.append(course)
 
 
-def _parse(resp: str) -> Tuple[List[Dict[str, Union[str, bool, int]]], bool]:
+def _parse(resp: str, strict: bool) -> Tuple[List[Dict[str, Union[str, bool, int]]], bool]:
     """Los ramos de la página, y si llegó entera (sin ramos, Catálogo UC dice que no hay)."""
     parser = _CatalogoParser()
-    parser.feed(resp)
+    try:
+        parser.feed(resp)
+    except (IndexError, ValueError):  # una tabla que no es la de ramos
+        if strict:
+            return [], False
+        raise
     return parser.courses, "</html>" in resp and (bool(parser.courses) or _NO_RESULTS in resp)
 
 
 # Search
 def catalogo_search(cfg, query: str, name: str = ""):
-    strict = cfg.get("raise-on-bad-page")
+    strict = bool(cfg.get("raise-on-bad-page"))
     url = f"https://catalogo.uc.cl/index.php?Itemid=378"
     params = {
         "cod_unidad_academ": "",
@@ -126,7 +131,7 @@ def catalogo_search(cfg, query: str, name: str = ""):
         "Itemid": "378",
     }
     resp = post_text(cfg, url, params)
-    courses, whole = _parse(resp) if len(resp) >= 1000 else ([], False)
+    courses, whole = _parse(resp, strict) if len(resp) >= 1000 else ([], False)
 
     # Check valid response
     for attempt in range(1, max(2, cfg.get("tries", 2)) if strict else 2):
@@ -135,7 +140,7 @@ def catalogo_search(cfg, query: str, name: str = ""):
         log.warn("Too many request prevention")
         sleep(5 * attempt)
         resp = post_text({**cfg, "refresh": True}, url, params)
-        courses, whole = _parse(resp)
+        courses, whole = _parse(resp, strict)
 
     if strict and not whole:  # cortada o de error: no es "sin resultados"
         raise Exception("Catálogo UC respondió algo que no es una lista de ramos completa "

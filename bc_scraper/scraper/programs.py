@@ -2,7 +2,7 @@ import re
 from html.parser import HTMLParser
 from typing import Optional
 
-from .request import get_text
+from .request import get_page
 
 PROGRAM_MISSING = "Programa de curso no disponible"
 _HTML_TAG = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]*(?:\s[^<>]*)?/?>")
@@ -44,7 +44,7 @@ def get_program(cfg, initials):
     query = (
         f"https://catalogo.uc.cl/index.php?tmpl=component&view=programa&sigla={initials}"
     )
-    text = get_text(cfg, query)
+    text = get_page(cfg, query)
     return parser.process(text)
 
 
