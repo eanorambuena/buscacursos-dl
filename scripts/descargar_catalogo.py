@@ -73,7 +73,8 @@ def download_ramos(folder: Path) -> list:
         missing = sorted(set(known) - {r["sigla"] for r in extra})
         if missing:  # sin este aviso, la foto nueva volvería a los datos viejos de esos ramos
             sys.exit(f"Catálogo UC no devolvió {', '.join(missing)}: vuelve a correrlo para reintentar (sigue "
-                     f"donde quedó). Si ya no existe en Catálogo UC, renombra {tmp} a {out.name} para seguir sin eso.")
+                     f"donde quedó). Si ya no existe en Catálogo UC, renombra {tmp} a {out.name}: la foto "
+                     "quedará con los datos anteriores de ese ramo.")
         tmp.replace(out)
         print(f"ramos con _: {len(extra)}", flush=True)
     return sorted(found | {r["sigla"] for r in _jsonl(out)})

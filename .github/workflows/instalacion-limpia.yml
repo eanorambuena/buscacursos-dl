@@ -169,12 +169,18 @@ jobs:
           pattern: "{buscacursos-uc.mcpb,buscacursos-uc-windows.mcpb,buscacursos-uc-linux.mcpb,release-macos}"
           merge-multiple: true
           path: build
-      # La release puede existir ya (al crear el tag desde la página de GitHub): se le agregan
-      # los archivos, sin pisar los que tenga.
+      # Si la release no existe se crea con sus archivos: gh la publica recién cuando subieron
+      # todos. Si ya existe (al crear el tag desde la página de GitHub, o al reintentar), se le
+      # agregan los que falten, sin pisar los que tenga.
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" build/buscacursos-uc{,-windows,-macos,-linux}.mcpb
+          archivos=(build/buscacursos-uc{,-windows,-macos,-linux}.mcpb)
+          if ya=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+            for f in "${archivos[@]}"; do
+              grep -qxF "$(basename "$f")" <<< "$ya" || gh release upload "$GITHUB_REF_NAME" "$f"
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" "${archivos[@]}" --verify-tag --generate-notes
+          fi
