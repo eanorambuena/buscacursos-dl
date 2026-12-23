@@ -1,28 +1,16 @@
-# buscacursos-dl
+# Buscacursos UC, extensión para Claude
 
-La información en bruto de [Buscacursos](https://buscacursos.uc.cl/) y [Catálogo UC](https://catalogo.uc.cl/) en la palma de tu mano.
+<img src="docs/logo.svg" alt="" width="96" align="right">
 
-Un scraper simple basado en la implementación de [ramos-uc](https://github.com/open-source-uc/ramos-uc).
+**Autor:** [eanorambuena](https://github.com/eanorambuena)
 
-## Diferencias con el repo original de kovaxis
+Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas, con los datos de [Buscacursos](https://buscacursos.uc.cl/) y [Catálogo UC](https://catalogo.uc.cl/). Por ejemplo: «¿Qué secciones de IIC2233 hay este semestre y a qué hora?».
 
-Este fork parte del [buscacursos-dl original](https://github.com/negamartin/buscacursos-dl) de Martín Andrighetti (kovaxis / negamartin), sobre cuyo trabajo se construye todo este proyecto, y agrega funcionalidad incremental. Lo que hay de distinto:
+**[Descargar la extensión](https://eanorambuena.github.io/buscacursos-dl/)**
 
-- **Nuevo modo `siglascatalogo`**: un tercer modo de scraping (además de `buscacursos` y `catalogo`) que extrae **solo las siglas** de los cursos del catálogo UC, junto con sus datos básicos (`name`, `credits`, `school`, `relevance`). Al omitir el fetch de programas (`program`) y requisitos (`req`, `conn`, `restr`, `equiv`) por curso, es **mucho más rápido** que el modo `catalogo` completo: hace únicamente los POST requests de búsqueda del catálogo en vez de los ~2 requests individuales por curso.
+## Instalar
 
-    ```bash
-    python3 main.py siglascatalogo > siglas.txt 2> stderr.txt
-    ```
-
-Esto permite obtener todo el universo de siglas del catálogo UC (vigentes y no vigentes) en minutos, en lugar de horas.
-
-## Descargar datos precocinados
-
-Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para descargar en [releases](https://github.com/negamartin/buscacursos-dl/releases) como archivos `.json` gigantes.
-
-## Usar con Claude (MCP)
-
-Además de la CLI, el repo trae un servidor [MCP](https://modelcontextprotocol.io) para que Claude consulte Buscacursos y Catálogo UC en vivo ("¿qué secciones de IIC2233 hay este semestre y a qué hora?"). Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" lo instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
+La extensión es un servidor [MCP](https://modelcontextprotocol.io) que consulta Buscacursos y Catálogo UC en vivo. Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" la instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
 
 - **Claude Desktop (chat normal), sin instalar nada más**: descarga la extensión de tu sistema (`buscacursos-uc-windows.mcpb`, `-macos` o `-linux`) desde la [página de descarga](https://eanorambuena.github.io/buscacursos-dl/) (rama `gh-pages`) y ábrela con doble clic (o arrástrala a Configuración → Extensiones). Trae su propio Python y todas las dependencias, así que no descarga nada al instalarse; se arma con `scripts/build_mcpb_standalone.py`. La versión liviana `buscacursos-uc.mcpb` (`scripts/build_mcpb.py`) deja que Claude Desktop descargue Python y las dependencias en la primera consulta.
 - **Claude Code o Cowork, como plugin** (requiere [uv](https://docs.astral.sh/uv/getting-started/installation/); en Windows `winget install --id=astral-sh.uv -e`):
@@ -56,6 +44,22 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 **Actualizaciones.** Una vez al día el servidor revisa la versión de la rama `main` en GitHub; si hay una mayor, baja solo el paquete `bc_scraper`, comprueba que arranque con lo instalado y la usa desde el siguiente inicio (si no arranca, sigue con la anterior). Para revisar en el momento, pídele a Claude "actualiza buscacursos" o usa `/actualizar-buscacursos` en Claude Code. `BC_AUTOUPDATE=0` lo desactiva.
 
 **Verificación anti-bots.** Si Buscacursos le pide su verificación anti-bots a tu computador, Claude abre en tu navegador (Claude in Chrome o el navegador integrado de Claude) la página de Buscacursos que corresponde, o el buscador si no sabe el semestre, y lee los datos ahí; si la página muestra la verificación, la completas tú en esa pestaña. Si no tiene navegador, te da el enlace. No hace falta copiar cookies. Quien sepa hacerlo puede, en vez de eso, guardar las cookies de un navegador en la opción "Cookies de Buscacursos" de la extensión o el plugin (o en `BC_COOKIES`). El diseño, las alternativas evaluadas y los pasos siguientes están en [docs/MCP.md](docs/MCP.md).
+
+## El scraper (buscacursos-dl)
+
+Debajo de la extensión está `buscacursos-dl`, un scraper de línea de comandos que entrega en bruto la información de Buscacursos y Catálogo UC. Este repo agrega al original:
+
+- **Nuevo modo `siglascatalogo`**: un tercer modo de scraping (además de `buscacursos` y `catalogo`) que extrae **solo las siglas** de los cursos del catálogo UC, junto con sus datos básicos (`name`, `credits`, `school`, `relevance`). Al omitir el fetch de programas (`program`) y requisitos (`req`, `conn`, `restr`, `equiv`) por curso, es **mucho más rápido** que el modo `catalogo` completo: hace únicamente los POST requests de búsqueda del catálogo en vez de los ~2 requests individuales por curso.
+
+    ```bash
+    python3 main.py siglascatalogo > siglas.txt 2> stderr.txt
+    ```
+
+Esto permite obtener todo el universo de siglas del catálogo UC (vigentes y no vigentes) en minutos, en lugar de horas.
+
+### Descargar datos precocinados
+
+Los datos pre-scrapeados de buscacursos y catálogo UC están disponibles para descargar en [releases](https://github.com/negamartin/buscacursos-dl/releases) como archivos `.json` gigantes.
 
 ## Correr el scraper
 
@@ -223,3 +227,8 @@ Debe haber al menos 1 `.json` de Buscacursos, ya que se usa para suplir la infor
     }
 }
 ```
+
+## Créditos
+
+- **Martín Andrighetti** ([kovaxis / negamartin](https://github.com/negamartin)): creó el [buscacursos-dl original](https://github.com/negamartin/buscacursos-dl), el scraper sobre el que se construye todo este proyecto.
+- [ramos-uc](https://github.com/open-source-uc/ramos-uc), de Open Source UC: la implementación en la que se basa el scraper.
