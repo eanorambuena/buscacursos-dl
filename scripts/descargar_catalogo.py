@@ -9,7 +9,8 @@
 2. Requisitos: lee los de cada ramo que aún no esté en CARPETA/requisitos.jsonl y los agrega
    con la fecha de hoy.
 
-Se puede cortar y volver a correr: sigue donde quedó. Con todo descargado:
+Se puede cortar y volver a correr: sigue donde quedó. Si Catálogo UC responde una página cortada
+o de error, se detiene sin dar por hecha esa letra. Con todo descargado:
 
     python scripts/build_catalog_seed.py --descarga CARPETA
 
@@ -31,7 +32,7 @@ from bc_scraper.scraper.search_catalogo import catalogo_search  # noqa: E402
 
 SEED = Path(__file__).resolve().parent.parent / "bc_scraper" / "data" / "catalogo.jsonl.gz"
 
-_CFG = {"disable-cache": True, "raise-on-challenge": True, "tries": 5}
+_CFG = {"disable-cache": True, "raise-on-challenge": True, "raise-on-bad-page": True, "tries": 5}
 
 
 def _jsonl(path: Path):
@@ -73,8 +74,9 @@ def download_ramos(folder: Path) -> list:
         missing = sorted(set(known) - {r["sigla"] for r in extra})
         if missing:  # sin este aviso, la foto nueva volvería a los datos viejos de esos ramos
             sys.exit(f"Catálogo UC no devolvió {', '.join(missing)}: vuelve a correrlo para reintentar (sigue "
-                     f"donde quedó). Si ya no existe en Catálogo UC, renombra {tmp} a {out.name}: la foto "
-                     "quedará con los datos anteriores de ese ramo.")
+                     f"donde quedó). Si ya no existe en Catálogo UC, renombra {tmp} a {out.name}: ese "
+                     "ramo quedará con los datos antiguos de siglascatalogo.stdout.txt, sin descripción ni "
+                     "requisitos al día.")
         tmp.replace(out)
         print(f"ramos con _: {len(extra)}", flush=True)
     return sorted(found | {r["sigla"] for r in _jsonl(out)})

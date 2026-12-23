@@ -8,6 +8,7 @@ log = logging.getLogger("scraper")
 
 # Celda «Descripción» de la lista: una tabla oculta con <strong>etiqueta:</strong> y <span>valor</span>.
 _DESCRIPTION_LABELS = {"Nombre en inglés:": "english_name", "Descripción:": "description"}
+_NO_RESULTS = "No hubo resultados"
 
 
 class _CatalogoParser(HTMLParser):
@@ -123,4 +124,8 @@ def catalogo_search(cfg, query: str, name: str = ""):
         resp = post_text({**cfg, "refresh": True}, url, params)
 
     parser.feed(resp)
+    # Sin ramos, Catálogo UC lo dice; si no, es una página cortada o de error y no "sin resultados".
+    if cfg.get("raise-on-bad-page") and not parser.courses and _NO_RESULTS not in resp:
+        raise Exception(f"Catálogo UC respondió algo que no es una lista de ramos ({len(resp)} caracteres) "
+                        f"al buscar {query!r}")
     return parser.courses

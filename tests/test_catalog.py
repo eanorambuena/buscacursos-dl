@@ -591,6 +591,41 @@ class CatalogoDescriptionTest(unittest.TestCase):
         self.assertEqual([(c["initials"], c["credits"]) for c in found], [("IIC2233", 10), ("MAT1610", 10)])
         self.assertEqual(found[1]["english_name"], "CALCULUS I")
 
+    def test_an_unclosed_span_does_not_take_the_text_of_a_nested_cell(self):
+        # Reinicio al abrir una celda: el valor sin cerrar no sigue en la celda de adentro.
+        from bc_scraper.scraper import search_catalogo
+        broken = _CATALOGO_LIST.replace("<span>CALCULUS I</span>",
+                                        "<span>CALCULUS I<table><tr><td>otra celda</span></td></tr></table>")
+        self.assertNotEqual(broken, _CATALOGO_LIST)
+        with mock.patch.object(search_catalogo, "post_text", return_value=broken + " " * 1000):
+            found = search_catalogo.catalogo_search({}, "X")
+        self.assertEqual(found[1]["initials"], "MAT1610")
+        self.assertNotIn("english_name", found[1])
+
+    def test_an_unclosed_span_does_not_take_the_text_after_its_cell(self):
+        # Reinicio al cerrar una celda: lo que sigue en la celda de afuera es de esa columna.
+        from bc_scraper.scraper import search_catalogo
+        level = '<td style="text-align:center;">PR</td>'
+        broken = _CATALOGO_LIST.replace(level, "<td><table><tr><td><span>oculto</td></tr></table>PR</td>")
+        self.assertNotEqual(broken, _CATALOGO_LIST)
+        with mock.patch.object(search_catalogo, "post_text", return_value=broken + " " * 1000):
+            found = search_catalogo.catalogo_search({}, "X")
+        self.assertEqual([(c["initials"], c["level"]) for c in found], [("IIC2233", "PR"), ("MAT1610", "PR")])
+
+    def test_a_page_that_is_not_a_course_list_is_an_error_only_if_asked(self):
+        from bc_scraper.scraper import search_catalogo
+        empty = "<div>No hubo resultados en la busqueda</div>" + " " * 1000
+        with mock.patch.object(search_catalogo, "sleep"):
+            for page in ("", "<h1>Error</h1>" + "x" * 5000):  # cortada dos veces, y una página de error
+                with mock.patch.object(search_catalogo, "post_text", return_value=page):
+                    self.assertEqual(search_catalogo.catalogo_search({}, "M"), [])  # la CLI, como siempre
+                    with self.assertRaisesRegex(Exception, "no es una lista de ramos.*'M'"):
+                        search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
+        for page, siglas in ((empty, []), (_CATALOGO_LIST + " " * 1000, ["IIC2233", "MAT1610"])):
+            with mock.patch.object(search_catalogo, "post_text", return_value=page):
+                found = search_catalogo.catalogo_search({"raise-on-bad-page": True}, "M")
+            self.assertEqual([c["initials"] for c in found], siglas)
+
     def test_the_list_parser_reads_the_english_name_and_description(self):
         from bc_scraper.scraper import search_catalogo
         with mock.patch.object(search_catalogo, "post_text", return_value=_CATALOGO_LIST + " " * 1000):
@@ -1891,11 +1926,13 @@ class UpdaterTest(unittest.TestCase):
                  "try:\n    launcher.main([])\nexcept Exception as err:\n"
                  "    print(type(err).__name__, err)\n")
         (self.dir / "codigo").mkdir()
+        marker = updater.broken_marker(ROOT)  # donde caería la marca si lo tomara por una copia
+        self.addCleanup(marker.unlink, missing_ok=True)
         env = {k: v for k, v in os.environ.items() if k != "BC_AUTOUPDATE"}
         done = subprocess.run([sys.executable, "-c", probe, str(self.dir / "codigo")], cwd=ROOT, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.stdout.strip(), "RuntimeError se cae", done.stderr)
-        self.assertEqual(list((self.dir / "codigo").iterdir()), [])
+        self.assertFalse(marker.exists())
 
     def test_running_copy_finds_a_real_downloaded_copy(self):
         # Sin mocks: el updater importado desde una copia en <caché>/codigo/<versión> la reconoce
@@ -2021,8 +2058,25 @@ class DescargarCatalogoTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as stop:
             self.script.download_ramos(self.ramos)
         self.assertIn("renombra", str(stop.exception))
+        self.assertIn("datos antiguos de siglascatalogo.stdout.txt", str(stop.exception))
         (self.ramos / "_.tmp").rename(self.ramos / "_.jsonl")
         self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0002"])
+
+    def test_a_bad_page_does_not_mark_a_letter_as_done(self):
+        from bc_scraper.actions import refresh_catalogo
+        from bc_scraper.scraper import search_catalogo
+        empty = "<div>No hubo resultados en la busqueda</div>" + " " * 1000
+        pages = {"I": _CATALOGO_LIST + " " * 1000, "M": ""}  # la UC responde cortado a la M
+        with mock.patch.object(self.script, "discover", refresh_catalogo.discover), \
+                mock.patch.object(search_catalogo, "sleep"), \
+                mock.patch.object(search_catalogo, "post_text",
+                                  lambda cfg, url, params: pages.get(params["sigla"], empty)):
+            with self.assertRaisesRegex(Exception, "no es una lista de ramos"):
+                self.script.download_ramos(self.ramos)
+            self.assertTrue((self.ramos / "I.jsonl").exists())
+            self.assertFalse((self.ramos / "M.jsonl").exists())
+            pages["M"] = pages["I"]
+            self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "MAT1610", "UC_0001", "UC_0002"])
 
 
 if __name__ == "__main__":

@@ -171,16 +171,21 @@ jobs:
           path: build
       # Si la release no existe se crea con sus archivos: gh la publica recién cuando subieron
       # todos. Si ya existe (al crear el tag desde la página de GitHub, o al reintentar), se le
-      # agregan los que falten, sin pisar los que tenga.
+      # agregan los que falten, sin pisar los que tenga. Un archivo que quedó a medias cuenta como
+      # que falta (--clobber lo reemplaza), y si la release sigue en borrador, el paso falla.
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           archivos=(build/buscacursos-uc{,-windows,-macos,-linux}.mcpb)
-          if ya=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'); then
+          if ya=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[] | select(.state == "uploaded") | .name'); then
             for f in "${archivos[@]}"; do
-              grep -qxF "$(basename "$f")" <<< "$ya" || gh release upload "$GITHUB_REF_NAME" "$f"
+              grep -qxF "$(basename "$f")" <<< "$ya" || gh release upload "$GITHUB_REF_NAME" "$f" --clobber
             done
+            if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != false ]; then
+              echo "::error::La release $GITHUB_REF_NAME sigue en borrador: revísala y publícala desde la página de GitHub."
+              exit 1
+            fi
           else
             gh release create "$GITHUB_REF_NAME" "${archivos[@]}" --verify-tag --generate-notes
           fi
