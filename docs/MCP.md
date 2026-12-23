@@ -102,7 +102,7 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 - Siglas vacías o con caracteres como `&`, y `sigla` + `nrc` juntos → error que explica qué enviar.
 - `listar_periodos`, `buscar_secciones` y `obtener_vacantes` ante la verificación anti-bots → error con la página de Buscacursos (la búsqueda o las vacantes del NRC; el buscador si falta el periodo) y qué leer en ella, para que Claude la abra en el navegador del usuario (Claude in Chrome o el navegador integrado), sin pedir cookies.
 - Regresión de la CLI, **incluyendo vacantes**: `python main.py --test --skip-program --skip-requirements --disable-cache 2026-1` emite las mismas 10 secciones que `main`, con `quota: {}` porque la UC bloquea el endpoint de vacantes.
-- `python -m unittest discover tests`: 175 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
+- `python -m unittest discover tests`: 178 pruebas (en CI con Python 3.10, 3.12 y 3.14, en Windows, macOS y Linux) sin red (horario, constructores, periodos, caché y detección anti-bots, comportamiento de la CLI ante el bloqueo, la capa de herramientas MCP, el caché del catálogo, el sandbox de recetas, el actualizador y la coherencia entre plugin, extensión `.mcpb`, zip de GitHub y servidor).
 
 ### Instalación en un computador vacío
 
@@ -116,6 +116,8 @@ Con un cliente MCP real (`mcp.client.stdio`) contra `uv run buscacursos-mcp`:
 | GitHub Actions `ubuntu-latest` y `macos-latest`, igual | OK | OK |
 
 Se usa el zip de GitHub y no `git+https://…` para que el computador no necesite `git`; `.gitattributes` deja fuera del zip los logs de scraping (unos 12 MB): el zip pesa unos 24 MB, casi todo la foto de los programas, y una prueba vigila que siga bajo el tope de 50 MB del actualizador. La extensión `.mcpb` lleva un `uv.lock` generado al armarla, y un `.python-version` (3.12), así que fija las versiones de las dependencias y de Python (si no, uv tomaría el Python más nuevo, para el que quizá no hay wheels de `pywin32`), y sus archivos van con LF aunque se arme en Windows; el plugin fija Python 3.12 con `uvx --python 3.12` pero toma las dependencias más nuevas compatibles y el código de `main` (ver paso siguiente 5). `uvx` revisa esa URL en cada inicio, así que tras cada push a `main` (aunque solo cambie la documentación) cada usuario del plugin vuelve a bajar el zip entero, unos 24 MB desde que trae los programas; fijar el plugin a un tag lo evitaría. La CI corre también cada semana para detectar si una dependencia nueva rompe la instalación. La extensión se probó además instalándola en Claude Desktop para Windows.
+
+**Releases:** al subir un tag `vX.Y.Z` (o al crear la release con ese tag en la página de GitHub), la CI "Instalación limpia" prueba la versión y, si pasa en Windows y Linux, adjunta a la release las cuatro extensiones. La de macOS se arma en Linux y va sin probar si GitHub no asigna un runner de macOS: ese job corre aparte y la release no lo espera. El tag tiene que coincidir con la versión de `mcpb/manifest.json`.
 
 ## 6. Pasos siguientes (en orden de valor/esfuerzo)
 

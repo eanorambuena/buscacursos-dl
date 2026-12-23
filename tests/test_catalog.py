@@ -1962,32 +1962,67 @@ class UpdaterTest(unittest.TestCase):
 
 
 class DescargarCatalogoTest(unittest.TestCase):
-    def test_siglas_with_underscore_from_the_seed_are_fetched_one_by_one(self):
+    def setUp(self):
         import gzip
         import importlib.util
         spec = importlib.util.spec_from_file_location("descargar_catalogo", ROOT / "scripts" / "descargar_catalogo.py")
-        script = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(script)
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        seed = tmp / "seed.jsonl.gz"
+        self.script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.script)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.ramos = self.tmp / "ramos"
+        seed = self.tmp / "seed.jsonl.gz"
         with gzip.open(seed, "wt", encoding="utf-8") as out:
-            for sigla in ("IIC2233", "UC_0001"):
+            for sigla in ("IIC2233", "UC_0001", "UC_0002"):
                 out.write(json.dumps({"sigla": sigla}) + "\n")
-        course = {"initials": "UC_0001", "name": "Voces", "credits": 10, "school": "AU", "level": "PR",
-                  "relevance": "Vigente", "english_name": "VOICES"}
-        other = {**course, "initials": "UCX0001"}  # "_" es comodín en Catálogo UC
-        found = {"I": [{"sigla": "IIC2233"}]}
-        with mock.patch.object(script, "SEED", seed), \
-                mock.patch.object(script, "discover", lambda cfg, ch: found.get(ch, [])), \
-                mock.patch.object(script, "catalogo_search", return_value=[other, course]) as search:
-            siglas = script.download_ramos(tmp / "ramos")
-            self.assertEqual(siglas, ["IIC2233", "UC_0001"])
-            self.assertEqual(search.call_args.args[1], "UC_0001")
-            self.assertEqual([r["nombre_ingles"] for r in script._jsonl(tmp / "ramos" / "_.jsonl")], ["VOICES"])
-            # Una segunda vuelta sigue donde quedó: no vuelve a buscar.
-            self.assertEqual(script.download_ramos(tmp / "ramos"), ["IIC2233", "UC_0001"])
-            self.assertEqual(search.call_count, 1)
+        self.found = {"I": [{"sigla": "IIC2233"}]}
+        # "_" es comodín en Catálogo UC: cada búsqueda trae también una sigla parecida.
+        self.catalog = {s: [self._course(s.replace("_", "X")), self._course(s)] for s in ("UC_0001", "UC_0002")}
+        self.search = mock.Mock(side_effect=lambda cfg, sigla: self.catalog[sigla])
+        for name, value in (("SEED", seed), ("discover", lambda cfg, ch: self.found.get(ch, [])),
+                            ("catalogo_search", self.search)):
+            patch = mock.patch.object(self.script, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def _course(sigla):
+        return {"initials": sigla, "name": "Voces", "credits": 10, "school": "AU", "level": "PR",
+                "relevance": "Vigente", "english_name": f"VOICES {sigla}"}
+
+    def _searched(self):
+        return [call.args[1] for call in self.search.call_args_list]
+
+    def test_siglas_with_underscore_from_the_seed_are_fetched_one_by_one(self):
+        self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0001", "UC_0002"])
+        self.assertEqual(self._searched(), ["UC_0001", "UC_0002"])
+        self.assertEqual([r["nombre_ingles"] for r in self.script._jsonl(self.ramos / "_.jsonl")],
+                         ["VOICES UC_0001", "VOICES UC_0002"])
+        # Una segunda vuelta sigue donde quedó: no vuelve a buscar.
+        self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0001", "UC_0002"])
+        self.assertEqual(self.search.call_count, 2)
+
+    def test_siglas_with_underscore_already_found_by_prefix_are_not_searched(self):
+        self.found["U"] = [{"sigla": "UC_0001"}]
+        self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0001", "UC_0002"])
+        self.assertEqual(self._searched(), ["UC_0002"])
+
+    def test_a_missing_sigla_with_underscore_stops_the_download_and_is_retried(self):
+        full, self.catalog["UC_0001"] = self.catalog["UC_0001"], []  # la UC respondió una página corta
+        with self.assertRaises(SystemExit) as stop:
+            self.script.download_ramos(self.ramos)
+        self.assertIn("no devolvió UC_0001:", str(stop.exception))
+        self.assertFalse((self.ramos / "_.jsonl").exists())
+        self.catalog["UC_0001"] = full
+        self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0001", "UC_0002"])
+
+    def test_a_retired_sigla_with_underscore_can_be_skipped_as_the_error_says(self):
+        self.catalog["UC_0001"] = []
+        with self.assertRaises(SystemExit) as stop:
+            self.script.download_ramos(self.ramos)
+        self.assertIn("renombra", str(stop.exception))
+        (self.ramos / "_.tmp").rename(self.ramos / "_.jsonl")
+        self.assertEqual(self.script.download_ramos(self.ramos), ["IIC2233", "UC_0002"])
 
 
 if __name__ == "__main__":
