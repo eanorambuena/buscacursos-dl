@@ -3,17 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Buscacursos UC para Claude</title>
+<title>Buscacursos UC, extensión para Claude</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<meta name="author" content="eanorambuena">
 <meta name="description" content="Extensión para Claude Desktop que responde preguntas sobre cursos, secciones, horarios, requisitos y programas de la UC.">
 <style>
   :root {
     --bg: #f7f7f5; --fg: #1f2328; --muted: #59636e; --card: #ffffff;
-    --line: #d8dde3; --accent: #1f5fbf; --accent-fg: #ffffff; --code: #eef1f4;
+    --line: #d8dde3; --accent: #0f766e; --accent-fg: #ffffff; --code: #eef1f4;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #15181c; --fg: #e6e8eb; --muted: #9aa4ae; --card: #1d2126;
-      --line: #313840; --accent: #6ea8ff; --accent-fg: #0b1220; --code: #262c33;
+      --line: #313840; --accent: #5eead4; --accent-fg: #06201d; --code: #262c33;
     }
   }
   * { box-sizing: border-box; }
@@ -22,7 +24,9 @@
     font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
   main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem 4rem; }
-  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .5rem; }
+  h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; }
+  .logo { display: block; margin-bottom: 1rem; }
+  .autor { color: var(--muted); margin: 0 0 1rem; }
   h2 { font-size: 1.2rem; margin: 2.5rem 0 .75rem; }
   p { margin: .5rem 0; }
   .lead { font-size: 1.1rem; color: var(--muted); margin-bottom: 1.75rem; }
@@ -65,7 +69,9 @@
 </head>
 <body>
 <main>
-  <h1>Buscacursos UC para Claude</h1>
+  <img class="logo" src="logo.svg" alt="" width="72" height="72">
+  <h1>Buscacursos UC, extensión para Claude</h1>
+  <p class="autor">Autor: <a href="https://github.com/eanorambuena">eanorambuena</a></p>
   <p class="lead">Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas, incluido el TAV. Trae una copia de los más de 43 000 ramos del catálogo, así que responde al instante incluso preguntas sobre todos los ramos a la vez. Funciona en Claude Desktop para Windows, macOS y Linux, sin instalar Python ni nada más.</p>
 
   <section class="download">
@@ -222,7 +228,10 @@
   <p>También hay un plugin para Claude Code; las instrucciones están en el <a href="https://github.com/eanorambuena/buscacursos-dl">repositorio</a>.</p>
 
   <h2>Créditos</h2>
-  <p>Esta extensión se construye sobre <a href="https://github.com/negamartin/buscacursos-dl">buscacursos-dl</a>, el scraper original de Buscacursos y Catálogo UC creado por Martín Andrighetti (kovaxis). Sin su trabajo, esto no existiría. A su vez, buscacursos-dl se basa en la implementación de <a href="https://github.com/open-source-uc/ramos-uc">ramos-uc</a>, de Open Source UC.</p>
+  <ul>
+    <li><strong>Martín Andrighetti</strong> (<a href="https://github.com/negamartin">kovaxis / negamartin</a>): creó el <a href="https://github.com/negamartin/buscacursos-dl">buscacursos-dl original</a>, el scraper sobre el que se construye esta extensión. Sin su trabajo, esto no existiría.</li>
+    <li><a href="https://github.com/open-source-uc/ramos-uc">ramos-uc</a>, de Open Source UC: la implementación en la que se basa el scraper.</li>
+  </ul>
 
   <footer>
     Proyecto independiente de código abierto, no afiliado a la Pontificia Universidad Católica de Chile.
