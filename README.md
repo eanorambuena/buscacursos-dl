@@ -8,6 +8,25 @@ Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, s
 
 **[Descargar la extensión](https://eanorambuena.github.io/buscacursos-dl/)**
 
+## Tutorial: instalar y usar
+
+[Video de 54 segundos](https://eanorambuena.github.io/buscacursos-dl/tutorial/tutorial-buscacursos.mp4) (sin audio) o [en la página de descarga](https://eanorambuena.github.io/buscacursos-dl/#tutorial). Las ventanas de Claude Desktop son ilustraciones; la captura de la página y los datos de los ejemplos son reales.
+
+<details>
+<summary>Ver las 9 imágenes</summary>
+
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-0.png" width="360" alt="Tutorial de Buscacursos UC, imagen 1 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-1.png" width="360" alt="Tutorial de Buscacursos UC, imagen 2 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-2.png" width="360" alt="Tutorial de Buscacursos UC, imagen 3 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-3.png" width="360" alt="Tutorial de Buscacursos UC, imagen 4 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-4.png" width="360" alt="Tutorial de Buscacursos UC, imagen 5 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-5.png" width="360" alt="Tutorial de Buscacursos UC, imagen 6 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-6.png" width="360" alt="Tutorial de Buscacursos UC, imagen 7 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-7.png" width="360" alt="Tutorial de Buscacursos UC, imagen 8 de 9">
+<img src="https://eanorambuena.github.io/buscacursos-dl/tutorial/paso-8.png" width="360" alt="Tutorial de Buscacursos UC, imagen 9 de 9">
+
+</details>
+
 ## Instalar
 
 La extensión es un servidor [MCP](https://modelcontextprotocol.io) que consulta Buscacursos y Catálogo UC en vivo. Funciona en Windows, macOS, Linux y WSL; la CI "Instalación limpia" la instala en los tres sistemas partiendo de un computador sin Python ni caché de uv.
