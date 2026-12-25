@@ -64,6 +64,8 @@
     border-left: 3px solid var(--accent); padding: .25rem 0 .25rem 1rem; color: var(--muted);
   }
   a { color: var(--accent); }
+  video, .pasos img { width: 100%; max-width: 27rem; height: auto; display: block; margin: .75rem auto; border: 1px solid var(--line); border-radius: 12px; }
+  .pasos summary { cursor: pointer; font-weight: 600; }
   footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
 </style>
 </head>
@@ -73,6 +75,8 @@
   <h1>Buscacursos UC, extensión para Claude</h1>
   <p class="autor">Autor: <a href="https://github.com/eanorambuena">eanorambuena</a></p>
   <p class="lead">Pregúntale a Claude por los cursos de la UC: secciones, profesores, horarios, salas, vacantes, requisitos y programas, incluido el TAV. Trae una copia de los más de 43 000 ramos del catálogo, así que responde al instante incluso preguntas sobre todos los ramos a la vez. Funciona en Claude Desktop para Windows, macOS y Linux, sin instalar Python ni nada más.</p>
+
+  <p>¿Primera vez? <a href="#tutorial">Mira el tutorial: cómo instalarla y usarla</a>.</p>
 
   <section class="download">
     <a class="button" id="principal" href="buscacursos-uc-windows.mcpb" download>Descargar para Windows</a>
@@ -213,10 +217,26 @@
     })();
   </script>
 
+  <h2 id="tutorial">Tutorial: instalar y usar</h2>
+  <video controls preload="metadata" playsinline poster="tutorial/paso-0.png" src="tutorial/tutorial-buscacursos.mp4"></video>
+  <p class="meta">Video de 54 segundos, sin audio. Las ventanas de Claude Desktop son ilustraciones; la captura de la página y los datos de los ejemplos son reales.</p>
+  <details class="pasos">
+    <summary>Verlo en imágenes, a tu ritmo</summary>
+      <img src="tutorial/paso-0.png" width="1080" height="1350" loading="lazy" alt="Cómo instalar y usar Buscacursos UC en Claude: descarga, instala y pregunta.">
+      <img src="tutorial/paso-1.png" width="1080" height="1350" loading="lazy" alt="Paso 1: descarga el archivo de tu sistema desde esta página. El botón elige Windows, macOS o Linux.">
+      <img src="tutorial/paso-2.png" width="1080" height="1350" loading="lazy" alt="Paso 2 (ilustración): abre el archivo .mcpb con Claude Desktop y pulsa Instalar. Si no se abre, ve a Configuración, Extensiones, Ajustes avanzados, Instalar extensión.">
+      <img src="tutorial/paso-3.png" width="1080" height="1350" loading="lazy" alt="Paso 3 (ilustración): deja vacías las cookies de Buscacursos y revisa que la extensión quede activada.">
+      <img src="tutorial/paso-4.png" width="1080" height="1350" loading="lazy" alt="Ejemplo 1: ¿Qué requisitos tiene IIC2233? IIC1103 o IIC1102. Equivalencia IIC1222.">
+      <img src="tutorial/paso-5.png" width="1080" height="1350" loading="lazy" alt="Ejemplo 2: ¿Qué ramos tienen MAT1610 como requisito? 22 ramos vigentes, como MAT1620, FIS1514 e ICE1514.">
+      <img src="tutorial/paso-6.png" width="1080" height="1350" loading="lazy" alt="Ejemplo 3: ¿Qué ramos hay sobre inteligencia artificial? 48 vigentes por nombre, 20 de pregrado, como IIC2613 e IIC103G.">
+      <img src="tutorial/paso-7.png" width="1080" height="1350" loading="lazy" alt="Ejemplo 4: ¿Qué se ve en MAT1610? Límites y continuidad, derivadas y sus aplicaciones, integrales.">
+      <img src="tutorial/paso-8.png" width="1080" height="1350" loading="lazy" alt="Horarios y vacantes se consultan en vivo. Si algo falla, reinicia Claude Desktop y usa el archivo de tu sistema.">
+  </details>
+
   <h2>Instalar en Claude Desktop</h2>
   <ol>
     <li>Descarga el archivo de tu sistema (el botón azul ya lo elige).</li>
-    <li>En Claude Desktop, abre <strong>Configuración → Extensiones</strong> y arrastra el archivo a esa ventana (o haz doble clic en el archivo).</li>
+    <li>En Claude Desktop, abre <strong>Configuración → Extensiones</strong> y arrastra el archivo a esa ventana (o haz doble clic en el archivo). En versiones nuevas: <strong>Configuración → Aplicación de escritorio → Extensiones → Administrar → Ajustes avanzados → Instalar extensión</strong>.</li>
     <li>Pulsa <strong>Instalar</strong>. Si te pide «Cookies de Buscacursos», déjalo vacío.</li>
     <li>Abre un chat nuevo y pregunta.</li>
   </ol>
