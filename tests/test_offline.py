@@ -11,7 +11,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -25,6 +28,7 @@ from bc_scraper import historic, mcp_server  # noqa: E402
 from bc_scraper.actions.collect import CollectCourses, build_course, build_section  # noqa: E402
 from bc_scraper.actions.schedule import process_schedule  # noqa: E402
 from bc_scraper.scraper import request, search, search_catalogo  # noqa: E402
+from bc_scraper.scraper.request import BotChallengeError  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 RAW_SECTION = {
@@ -584,6 +588,57 @@ class HistoricPeriodsTest(unittest.TestCase):
         self.assertNotIn("available_quota", section)  # la foto no lo registra: no se inventa
         self.assertEqual(result["total_secciones"], len(result["cursos"]["IIC2233"]["sections"]))
         self.assertFalse(result["truncado"])
+
+    def test_preliminary_periods_say_so_and_give_the_date(self):
+        for period in ("2024-1", "2023-2"):
+            aviso = mcp_server.buscar_secciones(sigla="IIC2233", periodo=period)["aviso"]
+            self.assertIn("diciembre de 2023", aviso)
+            self.assertIn("sin salas", aviso)
+        aviso = mcp_server.buscar_secciones(sigla="IIC2233", periodo="2023-1")["aviso"]
+        self.assertIn("diciembre de 2023", aviso)
+        self.assertNotIn("sin salas", aviso)
+
+    def test_the_notice_does_not_promise_a_missing_breakdown(self):
+        self.assertNotIn("obtener_vacantes", mcp_server.buscar_secciones(sigla="IIC2233", periodo="2021-1")["aviso"])
+        self.assertIn("obtener_vacantes", mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")["aviso"])
+
+    def test_empty_nrc_search_does_not_talk_about_the_sigla_catalog(self):
+        aviso = mcp_server.buscar_secciones(nrc="99999", periodo="2024-1")["aviso"]
+        self.assertIn("el NRC 99999", aviso)
+        self.assertNotIn("buscar_en_catalogo", aviso)
+
+    def test_parallel_first_calls_load_the_snapshot_once(self):
+        historic._periods.cache_clear()
+        self.addCleanup(historic._periods.cache_clear)
+        real_load = json.load
+
+        def slow_load(*args, **kwargs):
+            time.sleep(0.2)
+            return real_load(*args, **kwargs)
+
+        with mock.patch.object(historic.json, "load", side_effect=slow_load) as load:
+            threads = [threading.Thread(target=historic.quota, args=("10760", "2024-1")) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(load.call_count, 1)
+
+    def test_server_imports_without_lzma(self):
+        code = "import sys; sys.modules['lzma'] = None; import bc_scraper.mcp_server"
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              cwd=Path(__file__).resolve().parent.parent)
+        self.assertEqual(done.returncode, 0, done.stderr[-400:])
+
+    def test_listing_with_an_empty_live_answer_is_an_error_naming_saved_periods(self):
+        with mock.patch.object(mcp_server, "bc_periods", return_value=[]):
+            with self.assertRaisesRegex(ToolError, "2024-1"):
+                mcp_server.listar_periodos()
+
+    def test_blocked_listing_still_names_the_saved_periods(self):
+        with mock.patch.object(mcp_server, "bc_periods", side_effect=BotChallengeError("x")):
+            with self.assertRaisesRegex(ToolError, "verificación anti-bots(.|\n)*2024-1"):
+                mcp_server.listar_periodos()
 
     def test_sections_have_the_live_shape(self):
         course = mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")["cursos"]["IIC2233"]

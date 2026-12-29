@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 buscacursos-mcp = "bc_scraper.launcher:main"
+buscacursos-respaldar = "bc_scraper.respaldo:main"
 
 [tool.setuptools.packages.find]
 include = ["bc_scraper*"]

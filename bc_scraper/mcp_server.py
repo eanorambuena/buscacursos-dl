@@ -63,7 +63,7 @@ def _cookies(raw: Optional[str]) -> Optional[str]:
     return None if not raw or raw.startswith("${") else raw
 
 
-# Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
+# Buscacursos (secciones, vacantes, periodos): sin caché, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": _cookies(os.environ.get("BC_COOKIES")), "disable-cache": True}
 
 _MAX_RESULTS = 200
@@ -184,7 +184,13 @@ def listar_periodos() -> List[Dict[str, Any]]:
     `actual` marca el periodo que Buscacursos muestra por defecto. Los que tienen `guardado`
     vienen de una foto incluida en la extensión, no de Buscacursos.
     """
-    live = _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+    saved = f"Sin consultar a la UC hay secciones guardadas de {', '.join(historic.PERIODS)}."
+    try:
+        live = _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+    except ToolError as err:
+        raise ToolError(f"{err} {saved}") from err
+    if not live:
+        raise ToolError(f"Buscacursos respondió sin la lista de periodos. Reintenta en unos minutos. {saved}")
     offered = {p["periodo"] for p in live}
     return live + [p for p in historic.listing() if p["periodo"] not in offered]
 
@@ -198,12 +204,13 @@ def _saved_sections(query: str, periodo: str, by_nrc: bool, limite: int) -> Dict
     """`buscar_secciones` para un periodo de la foto guardada: no consulta a la UC."""
     courses, total = historic.search(query, periodo, by_nrc, limite)
     aviso = (f"Datos de {periodo} desde una foto guardada en la extensión, no de Buscacursos en vivo. "
-             "No registra cuántas vacantes quedaron disponibles; `obtener_vacantes` da el desglose "
-             "por escuela guardado.")
+             f"{historic.note(periodo)} No registra cuántas vacantes quedaron disponibles.")
+    if historic.has_quota(courses, periodo):
+        aviso += " `obtener_vacantes` da el desglose por escuela de las secciones que lo tienen."
     if not total:
-        target = f"el NRC {query}" if by_nrc else f"la sigla {query}"
-        aviso = (f"La foto guardada de {periodo} no tiene secciones para {target}; "
-                 "verifica la sigla con `buscar_en_catalogo`.")
+        hint = (f"el NRC {query}; los NRC cambian entre semestres: busca por sigla" if by_nrc
+                else f"la sigla {query}; verifica la sigla con `buscar_en_catalogo`")
+        aviso = f"La foto guardada de {periodo} no tiene secciones para {hint}. {historic.note(periodo)}"
     return {"periodo": periodo, "total_secciones": total, "truncado": total > limite, "cursos": courses,
             "aviso": aviso}
 
@@ -692,7 +699,7 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
 
     Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele pedir su
     verificación anti-bots: el error indica qué página abrir en el navegador.
-    De 2021-1 a 2024-1 (sin 2023-3) responde con el desglose de la foto guardada.
+    De 2021-1 a 2024-1 (sin 2023-3) responde desde la foto guardada, que no siempre tiene el desglose (nunca en 2021).
     """
     nrc = _code(nrc, "nrc", _NRC, "10026")
     if periodo and periodo.strip() in historic.PERIODS:
