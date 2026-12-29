@@ -45,7 +45,8 @@ if [[ $periods == *'"isError":true'* && $periods == *"verificación anti-bots"* 
   echo "SALTADO  listar_periodos: buscacursos.uc.cl pidió su verificación anti-bots (el servidor lo explica)"
   [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::warning::listar_periodos saltado: buscacursos.uc.cl pidió su verificación anti-bots"
 else
-  [[ $periods == *'"isError":false'* && $periods == *periodo* ]] || fail "listar_periodos falló: ${periods:0:300}"
+  # Los guardados vienen con "actual": false, así que uno actual solo puede venir de la UC.
+  [[ $periods == *'"isError":false'* && $periods =~ actual\\\":\ ?true ]] || fail "listar_periodos falló: ${periods:0:300}"
   echo "OK  listar_periodos consultó la UC en vivo"
 fi
 
@@ -86,6 +87,16 @@ send '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ejecutar_r
 rec=$(read_id 7) || fail "sin respuesta a ejecutar_receta"
 [[ $rec == *bloqueado* && $rec != *FUERA* && $rec =~ codigo_salida\\\":\ ?0 ]] || fail "ejecutar_receta falló: ${rec:0:500}"
 echo "OK  ejecutar_receta: consulta la UC y no puede salir a otros sitios"
+
+send '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"buscar_secciones","arguments":{"sigla":"IIC2233","periodo":"2024-1"}}}'
+old=$(read_id 9) || fail "sin respuesta a buscar_secciones de un periodo antiguo"
+[[ $old == *10760* && $old == *"foto guardada"* ]] || fail "los datos guardados no responden: ${old:0:500}"
+echo "OK  buscar_secciones: un periodo antiguo sale de la foto incluida"
+
+send '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"buscar_secciones","arguments":{"sigla":"IIC","periodo":"2020-1"}}}'
+sem=$(read_id 10) || fail "sin respuesta a buscar_secciones de un periodo de data/periodos"
+[[ $sem == *IIC* && $sem == *"CupoSmart"* && $sem != *'"isError":true'* ]] || fail "las fotos por semestre no responden: ${sem:0:500}"
+echo "OK  buscar_secciones: la foto por semestre viene en la instalación"
 
 pid=$SRV_PID
 exec {SRV[1]}>&-   # cerrar stdin: el servidor debe terminar limpio

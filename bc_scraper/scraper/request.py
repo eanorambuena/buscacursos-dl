@@ -38,6 +38,10 @@ class ServerError(Exception):
     """La UC respondió con un error 5xx: se reintenta y no se guarda en caché."""
 
 
+class CutPageError(Exception):
+    """La UC respondió una página cortada. Solo se lanza con `cfg["raise-on-bad-page"]`."""
+
+
 cache = {}
 cachefile = None
 
@@ -72,11 +76,15 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
             return cache[key]
 
     tries = cfg.get("tries", 10)
+    last = None
     while True:
         try:
             try:
                 resp, cacheable = fetchtext(), True
             except ClientErrorPage as page:
+                # La verificación anti-bots puede llegar con 403: se reconoce más abajo.
+                if cfg.get("raise-on-client-error") and BOT_CHALLENGE_MARKER not in page.text[:5000]:
+                    raise  # si no, se leería como "sin secciones"
                 resp, cacheable = page.text, False
             if BOT_CHALLENGE_MARKER in resp[:5000]:
                 if cfg.get("raise-on-challenge"):
@@ -94,7 +102,8 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
             return resp
         except BotChallengeError:
             raise
-        except Exception:
+        except Exception as err:
+            last = err
             log.error(f"request to {url} failed:")
             log.error(traceback.format_exc())
             tries -= 1
@@ -103,7 +112,7 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
                 log.info("retrying...")
             else:
                 break
-    raise Exception(f'too many tries to URL "{url}"')
+    raise Exception(f'too many tries to URL "{url}": {last}')
 
 
 def make_key(obj) -> str:
@@ -140,7 +149,7 @@ def get_page(cfg, url: str) -> str:
     if cfg.get("raise-on-bad-page") and "</html>" not in resp:
         resp = get_text({**cfg, "refresh": True}, url)
         if "</html>" not in resp:
-            raise Exception(f"Catálogo UC respondió una página cortada ({len(resp)} caracteres)")
+            raise CutPageError(f"Catálogo UC respondió una página cortada ({len(resp)} caracteres)")
     return resp
 
 

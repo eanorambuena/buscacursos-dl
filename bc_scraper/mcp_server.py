@@ -27,13 +27,13 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import __version__, recetas, updater
+from . import __version__, historic, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
 from .catalog_cache import ANSWER_CHARS, CatalogCache, like_literal, limit_sqlite_memory, sin_tildes, too_slow
 from .scraper.banner import banner_quota, quota_url
 from .scraper.programs import clean_program, get_program
-from .scraper.request import BotChallengeError
+from .scraper.request import BotChallengeError, CutPageError
 from .scraper.requirements import get_requirements
 from .scraper.search import bc_periods, bc_search, search_url
 from .scraper.search_catalogo import catalogo_search
@@ -51,7 +51,7 @@ _FAST = {"tries": 2, "timeout": 15, "raise-on-challenge": True, "raise-on-bad-pa
 # se guarda es el caché del catálogo (`catalog_cache`), no las páginas. Sin cookies: son de
 # Buscacursos y Catálogo no las necesita.
 _CATALOG = {**_FAST, "disable-cache": True}
-# Revalidar un ramo mientras el usuario espera la respuesta: un intento, ~10 s como mucho.
+# Revalidar un ramo mientras el usuario espera la respuesta: un intento de ~10 s (dos si la página llega cortada).
 _REVALIDATE = {**_CATALOG, "tries": 1, "timeout": 10}
 _TODO_SEARCHES = 1700  # búsquedas para descubrir todo el catálogo partiendo por A-Z (medido sobre el seed)
 
@@ -63,8 +63,13 @@ def _cookies(raw: Optional[str]) -> Optional[str]:
     return None if not raw or raw.startswith("${") else raw
 
 
-# Buscacursos (secciones, vacantes, periodos): siempre fresco, con las cookies del usuario.
+# Buscacursos (secciones, vacantes, periodos): sin caché, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": _cookies(os.environ.get("BC_COOKIES")), "disable-cache": True}
+
+
+def _strict() -> Dict[str, Any]:
+    """`_LIVE` para Buscacursos, donde una página de error (4xx) se leería como "sin secciones"."""
+    return {**_LIVE, "raise-on-client-error": True}
 
 _MAX_RESULTS = 200
 # Hay siglas con guion bajo, como UC_0001 (Actividades Universitarias). Es seguro en la URL.
@@ -88,6 +93,9 @@ server = MCPServer(
         "UC_0001) y los periodos "
         "AAAA-S (1 = primer semestre, 2 = segundo, 3 = TAV). Si no sabes el periodo, "
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
+        "Desde 2020-1 hay además fotos guardadas de las secciones (sin 2020-3, 2023-3, 2024-2, 2024-3 ni 2026-3), "
+        "para los periodos que Buscacursos ya no ofrece o si no responde: pide `periodo` en "
+        "`buscar_secciones` u `obtener_vacantes` y mira el `aviso`. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
         "módulo 3 (l, m, w, j, v, s). "
         "Hay un caché local con todos los ramos del Catálogo, sus requisitos y sus programas: para "
@@ -161,7 +169,7 @@ def _limit(limite: int) -> int:
 
 
 def _current_period(what: str = "el periodo actual (el semestre elegido en el buscador)") -> str:
-    periods = _scrape(bc_periods, _LIVE, what=what)
+    periods = _scrape(bc_periods, _strict(), what=what)
     current = next((p for p in periods if p["actual"]), periods[0] if periods else None)
     if not current:
         raise ToolError("Buscacursos no informó periodos; indica `periodo` explícitamente (p. ej. 2026-1).")
@@ -177,11 +185,91 @@ def _period(periodo: Optional[str], what: str) -> str:
 
 @server.tool(title="Listar periodos", annotations=_READ_ONLY)
 def listar_periodos() -> List[Dict[str, Any]]:
-    """Periodos académicos que Buscacursos permite consultar hoy (solo los recientes).
+    """Periodos académicos consultables: los recientes, que ofrece Buscacursos, y los antiguos guardados.
 
-    `actual` marca el periodo que Buscacursos muestra por defecto.
+    `actual` marca el periodo que Buscacursos muestra por defecto. Los que tienen `guardado`
+    vienen de una foto incluida en la extensión, no de Buscacursos.
     """
-    return _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+    saved = f"Sin consultar a la UC hay secciones guardadas de {', '.join(historic.PERIODS)}."
+    try:
+        live = _scrape(bc_periods, _strict(), what="los periodos del selector de semestre (el elegido es el actual)")
+    except ToolError as err:
+        raise ToolError(f"{err} {saved}") from err
+    if not live:
+        raise ToolError(f"Buscacursos respondió sin la lista de periodos. Reintenta en unos minutos. {saved}")
+    offered = {p["periodo"] for p in live}
+    return live + [p for p in historic.listing() if p["periodo"] not in offered]
+
+
+class _RetiredPeriod(ToolError):
+    """El periodo pedido no está entre los de Buscacursos."""
+
+    def __init__(self, periodo: str, when: str, detail: str):
+        self.summary = f"Buscacursos {when} ofrece {periodo}."
+        super().__init__(f"Buscacursos {when} ofrece el periodo {periodo}. {detail}")
+
+
+def _old_period(periodo: str, valid: List[str]) -> ToolError:
+    when = "todavía no" if valid and periodo > max(valid) else "ya no"  # AAAA-S se ordena como texto
+    return _RetiredPeriod(periodo, when, f"Periodos disponibles: {', '.join(valid)}. "
+                          f"Además hay secciones guardadas de {', '.join(historic.PERIODS)}.")
+
+
+_BROWSER = "el navegador que tengas (Claude in Chrome o el navegador integrado de Claude)"
+
+
+def _saved_sections(query: str, periodo: str, by_nrc: bool, limite: int, why: str = "") -> Dict[str, Any]:
+    """`buscar_secciones` desde la foto guardada, sin consultar a la UC. `why` se agrega al aviso."""
+    courses, total = historic.search(query, periodo, by_nrc, limite)
+    aviso = (f"Datos de {periodo} desde una foto guardada en la extensión, no de Buscacursos en vivo. "
+             f"{historic.note(periodo)} No registra cuántas vacantes quedaron disponibles.")
+    if historic.has_quota(courses, periodo):
+        aviso += " `obtener_vacantes` da el desglose por escuela de las secciones que lo tienen."
+    if not total:
+        hint = (f"el NRC {query}; los NRC cambian entre semestres: busca por sigla" if by_nrc
+                else f"la sigla {query}; verifica la sigla con `buscar_en_catalogo`")
+        aviso = f"La foto guardada de {periodo} no tiene secciones para {hint}. {historic.note(periodo)}"
+    return {"periodo": periodo, "total_secciones": total, "truncado": total > limite, "cursos": courses,
+            "aviso": " ".join(filter(None, (aviso, why)))}
+
+
+class _Unconfirmed(Exception):
+    """La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca el periodo."""
+
+    def __init__(self, result: Dict[str, Any]):
+        super().__init__(result["aviso"])
+        self.result = result
+
+
+def _recent_sections(query: str, periodo: str, by_nrc: bool, limite: int, explicit: bool) -> Dict[str, Any]:
+    """Un semestre reciente: la UC en vivo y, si no responde o ya no lo ofrece, la foto guardada."""
+    try:
+        return _live_sections(query, periodo, by_nrc, limite, explicit)
+    except _Unconfirmed as err:
+        try:
+            saved = _saved_sections(
+                query, periodo, by_nrc, limite,
+                f"La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca {periodo}.")
+        except ImportError:  # Python sin lzma: no hay fotos
+            return err.result
+        return saved if saved["total_secciones"] else err.result
+    except _RetiredPeriod as err:
+        try:
+            return _saved_sections(query, periodo, by_nrc, limite, err.summary)
+        except ImportError:  # Python sin lzma: no hay fotos
+            raise err from None
+    except ToolError as err:
+        page = search_url(query, periodo, by_nrc)
+        try:
+            saved = _saved_sections(
+                query, periodo, by_nrc, limite,
+                "Ahora no se pudo consultar a la UC, así que pueden estar desactualizados: para los datos "
+                f"actuales abre {page} con {_BROWSER}, o dale el enlace al usuario.")
+        except ImportError:  # Python sin lzma: no hay fotos, importa el error en vivo
+            raise err from None
+        if not saved["total_secciones"]:
+            raise
+        return saved
 
 
 def _bond(sigla: str) -> Optional[Dict[str, Any]]:
@@ -205,7 +293,10 @@ def buscar_secciones(
     Indica solo uno de los dos. Devuelve los cursos agrupados por sigla con sus
     secciones: profesores, horario, campus, formato y vacantes (`total_quota` y
     `available_quota`). No incluye requisitos ni programa: usa `obtener_requisitos`
-    y `obtener_programa`. Para buscar por nombre del ramo usa primero
+    y `obtener_programa`. De 2020-1 a 2024-1 (sin 2020-3 ni 2023-3) responde desde una foto
+    guardada, sin `available_quota`; de 2025-1 a 2027-1 (sin 2024-2, 2024-3 ni 2026-3, que no hay)
+    consulta en vivo y usa la foto solo si la UC no responde o ya no ofrece el periodo (lo dice
+    el `aviso`). Para buscar por nombre del ramo usa primero
     `buscar_en_catalogo(nombre=...)` y luego busca aquí por sigla.
     Si hay más de `limite` secciones (máximo 200), la respuesta se corta y `truncado`
     es true: afina el prefijo de la sigla.
@@ -223,10 +314,34 @@ def buscar_secciones(
         if explicit_period:
             _code(periodo, "periodo", _PERIODO, "2026-1")  # se valida igual, sin consultar a la UC
         return egg
+    if explicit_period:
+        periodo = periodo.strip()
+    else:
+        target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
+        periodo = _current_period(f"las secciones {target}: búscalas en el semestre actual")
+    if periodo in historic.LIVE_FIRST:
+        return _recent_sections(query, periodo, by_nrc, limite, explicit_period)
+    if explicit_period and periodo in historic.PERIODS:
+        return _saved_sections(query, periodo, by_nrc, limite)
+    return _live_sections(query, periodo, by_nrc, limite, explicit_period)
+
+
+def _live_sections(query: str, periodo: Optional[str], by_nrc: bool, limite: int,
+                   explicit: bool) -> Dict[str, Any]:
+    """`buscar_secciones` contra Buscacursos; `explicit` si el periodo lo dio quien pregunta."""
     target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
     periodo = _period(periodo, f"las secciones {target}: búscalas en el semestre actual")
     page = search_url(query, periodo, by_nrc)
-    found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=page, what=f"las secciones {target}")
+    in_other_periods = f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)"
+    try:
+        found = _scrape(bc_search, _strict(), query, periodo, by_nrc, page=page, what=f"las secciones {target}")
+    except ToolError as err:
+        # Un periodo antiguo también podría dar una página corta: ahí reintentar no sirve, cambiarlo sí.
+        if explicit and isinstance(err.__cause__, CutPageError):
+            valid = [p["periodo"] for p in _scrape(bc_periods, _strict(), page=page, what=in_other_periods)]
+            if valid and periodo not in valid:
+                raise _old_period(periodo, valid) from err
+        raise
 
     courses: Dict[str, dict] = {}
     for c in found[:limite]:
@@ -248,14 +363,20 @@ def buscar_secciones(
     }
     if not found:
         # Si el periodo se tomó de Buscacursos ya es válido; si lo dio el modelo, puede ser antiguo.
-        valid = ([p["periodo"] for p in _scrape(
-            bc_periods, _LIVE, page=page,
-            what=f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)",
-        )] if explicit_period else [periodo])
-        if periodo not in valid:
-            raise ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
+        recent = periodo in historic.LIVE_FIRST
+        try:
+            valid = ([p["periodo"] for p in _scrape(bc_periods, _strict(), page=page, what=in_other_periods)]
+                     if explicit else [periodo])
+        except ToolError:
+            if not recent:
+                raise
+            valid = []
+        if periodo not in valid and (valid or not recent):
+            raise _old_period(periodo, valid)
         result["aviso"] = (f"Sin secciones para '{query}' en {periodo}. El ramo puede no dictarse ese "
                            "periodo; verifica la sigla con `buscar_en_catalogo`.")
+        if recent and not valid:
+            raise _Unconfirmed(result)
     return result
 
 
@@ -307,12 +428,12 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
         where = ("FROM ramos WHERE sigla LIKE ? ESCAPE '\\' "
                  "AND sin_tildes(COALESCE(nombre, '')) LIKE ? ESCAPE '\\'")
         params = (f"%{like_literal(sigla)}%", f"%{like_literal(sin_tildes(nombre.strip()) or '')}%")
-        aviso = f"Catálogo UC no respondió; estos resultados vienen del caché. {err}"
+        aviso = f"No se pudo leer Catálogo UC; estos resultados vienen del caché. {err}"
         try:
             cached = _cache().query(f"SELECT sigla, nombre, creditos, escuela, nivel, vigente {where} "
                                     "ORDER BY sigla", limite, params, max_chars=ANSWER_CHARS)
         except Exception as late:  # sin ToolError, el cliente MCP solo vería "Error executing tool"
-            raise ToolError(f"Catálogo UC no respondió y el caché tampoco: {_cache_failure(late)} {err}") from late
+            raise ToolError(f"No se pudo leer Catálogo UC, y el caché tampoco sirvió: {_cache_failure(late)} {err}") from late
         if cached.get("aviso"):
             aviso = f"{aviso} {cached['aviso']}"
         total: Optional[int] = len(cached["filas"])  # sin truncar, ya están todas
@@ -321,7 +442,7 @@ def buscar_en_catalogo(sigla: str = "", nombre: str = "", limite: int = 50) -> D
                 counted = _cache().query(f"SELECT COUNT(*) {where}", 1, params)
             except Exception as late:
                 if too_slow(late) is None:
-                    raise ToolError(f"Catálogo UC no respondió y el caché tampoco: {_cache_failure(late)} {err}") from late
+                    raise ToolError(f"No se pudo leer Catálogo UC, y el caché tampoco sirvió: {_cache_failure(late)} {err}") from late
                 counted = {"filas": []}
             total = counted["filas"][0][0] if counted["filas"] else None  # sin filas: se cortó
             if total is None:  # las filas ya están: se devuelven sin el total, con el porqué
@@ -372,7 +493,7 @@ def obtener_requisitos(sigla: str) -> Dict[str, Any]:
             raise
         return {"sigla": sigla, "nombre": cached.get("nombre"), **_about(cached), **{k: cached[k] for k in keys},
                 "actualizado": cached["actualizado"], "fuente": "caché local",
-                "aviso": f"Catálogo UC no respondió; este dato es del {cached['actualizado']}. {err}"}
+                "aviso": f"No se pudo leer Catálogo UC; este dato es del {cached['actualizado']}. {err}"}
     if {req, conn, restr, equiv} == {"No tiene"} and not cached and not _exists_in_catalog(sigla):
         raise ToolError(f"La sigla {sigla} no existe en Catálogo UC; búscala con `buscar_en_catalogo`.")
     fresh = {"sigla": sigla, "requisitos": req, "relacion": conn, "restricciones": restr,
@@ -631,7 +752,7 @@ def obtener_programa(sigla: str) -> Dict[str, Any]:
         return egg
     cached = _cache().program(sigla)
     try:
-        # Con una copia guardada, quien pregunta no espera reintentos: un intento corto.
+        # Con una copia guardada, quien pregunta no espera los reintentos largos.
         program = clean_program(_scrape(get_program, _REVALIDATE if cached else _CATALOG, sigla))
     except (ToolError, ValueError) as err:  # ValueError: una página sin programa (p. ej. de error)
         if not cached:
@@ -658,15 +779,54 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
 
     Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele pedir su
     verificación anti-bots: el error indica qué página abrir en el navegador.
+    De 2020-1 a 2024-1 responde desde la foto guardada, que no siempre tiene el desglose (nunca en
+    2020 ni 2021). De 2025 en adelante consulta en vivo y, si la UC no responde, da el desglose
+    guardado cuando lo hay (cupos totales, no los que quedan).
     """
     nrc = _code(nrc, "nrc", _NRC, "10026")
+    explicit = (periodo or "").strip()
+    if explicit in historic.PERIODS and explicit not in historic.LIVE_FIRST:
+        periodo = explicit
+        saved = historic.quota(nrc, periodo)
+        if saved is None:
+            raise ToolError(f"La foto guardada de {periodo} no tiene el NRC {nrc}.")
+        aviso = f"Desglose de {periodo} desde una foto guardada en la extensión, no de Buscacursos en vivo."
+        if not saved:
+            aviso = f"La foto guardada de {periodo} no tiene el desglose de vacantes del NRC {nrc}."
+        return {"nrc": nrc, "periodo": periodo, "vacantes": saved, "aviso": aviso}
     periodo = _period(periodo, f"las vacantes del NRC {nrc}: búscalo en el semestre actual y abre "
                                "sus vacantes")
     search = search_url(nrc, periodo, nrc=True)
-    quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo), user_page=search,
-                    what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, abre {search} "
-                         "y mira ahí el detalle de vacantes por escuela del NRC)")
+    try:
+        quota = _scrape(banner_quota, _LIVE, nrc, periodo, page=quota_url(nrc, periodo), user_page=search,
+                        what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, abre {search} "
+                             "y mira ahí el detalle de vacantes por escuela del NRC)")
+    except ToolError:
+        saved = _saved_quota(nrc, periodo, search, "Ahora no se pudo consultar a la UC.")
+        if not saved:
+            raise
+        return saved
+    if not quota:
+        why = "La UC respondió sin desglose de vacantes."
+        return _saved_quota(nrc, periodo, search, why) or {
+            "nrc": nrc, "periodo": periodo, "vacantes": quota,
+            "aviso": f"La UC respondió sin desglose de vacantes para el NRC {nrc}: compruébalo en {search} "
+                     f"con {_BROWSER}, o dale el enlace al usuario."}
     return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
+
+
+def _saved_quota(nrc: str, periodo: str, search: str, why: str) -> Optional[Dict[str, Any]]:
+    """Los cupos totales guardados de un semestre reciente, si los hay."""
+    try:
+        saved = historic.quota(nrc, periodo) if periodo in historic.LIVE_FIRST else None
+    except ImportError:  # Python sin lzma: no hay fotos
+        return None
+    if not saved:
+        return None
+    return {"nrc": nrc, "periodo": periodo, "vacantes": saved,
+            "aviso": f"{why} Estos son los cupos totales por escuela de una foto guardada, no las que "
+                     f"quedan. {historic.note(periodo)} Para las vacantes actuales abre {search} con "
+                     f"{_BROWSER}, o dale el enlace al usuario."}
 
 
 def _exists_in_catalog(sigla: str) -> bool:

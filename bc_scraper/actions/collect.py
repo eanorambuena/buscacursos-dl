@@ -10,6 +10,11 @@ import json
 
 log = logging.getLogger("scraper")
 
+SEARCH_LIMIT = 50  # secciones que Buscacursos entrega como máximo por búsqueda
+SIGLA_LENGTH = 7
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+NUMBERS = "0123456789"
+
 
 def build_course(c: dict, program: str = "", requirements=("", "", "", "")) -> dict:
     """Curso en el formato de salida documentado (sin secciones aún)."""
@@ -61,6 +66,8 @@ class CollectCourses:
         self.new_sections = 0
         self.new_courses = 0
         self.courses = {}
+        self.failed = []  # secciones que se vieron pero no se pudieron leer
+        self.cut = []  # prefijos que siguen en el tope aun con la sigla completa
 
     def process_courses(self, cfg, courses: List[Dict[str, Union[str, bool, int]]], period: str):
         """For a list of courses, process and gathers all related data and commits to DB."""
@@ -112,57 +119,37 @@ class CollectCourses:
                 )
 
             except Exception as err:
+                self.failed.append(f"{c['initials']}-{c['section']}")
                 handle(c, err)
+
+    def _search(self, cfg: dict, prefix: str, period: str):
+        log.info("Searching %s", prefix)
+        return bc_search(cfg, prefix, period)
+
+    def _process_prefix(self, cfg: dict, prefix: str, courses: list, period: str):
+        """Procesa una búsqueda y, si llegó al tope, la repite con un carácter más."""
+        self.process_courses(cfg, courses, period)
+        if len(courses) < SEARCH_LIMIT:
+            return
+        if len(prefix) == SIGLA_LENGTH:
+            self.cut.append(prefix)
+            return
+        # Tras las tres letras vienen dígitos o letras (BIO295A, ESM01PS), salvo UC_ (UC_0001).
+        alphabet = NUMBERS + LETTERS if len(prefix) >= 3 else LETTERS + ("_" if prefix == "UC" else "")
+        for char in alphabet:
+            self._process_prefix(cfg, prefix + char, self._search(cfg, prefix + char, period), period)
 
     def collect(self, period: str, cfg: dict):
         """Iterates a search throw all BC and process all courses and sections found."""
 
         testmode: bool = cfg.get('testmode', False)
 
-        LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        NUMBERS = "0123456789"
-        for l1 in LETTERS:
-            comb = l1
-            log.info("Searching %s", comb)
-            courses = bc_search(cfg, comb, period)
-            if testmode and len(courses) > 10:
-                courses = courses[:10]
-                pass
-            self.process_courses(cfg, courses, period)
+        for letter in LETTERS:
+            courses = self._search(cfg, letter, period)
             if testmode:
+                self.process_courses(cfg, courses[:10], period)
                 break
-            if len(courses) < 50:
-                continue
-
-            for l2 in LETTERS:
-                comb = l1 + l2
-                log.info("Searching %s", comb)
-                courses = bc_search(cfg, comb, period)
-                self.process_courses(cfg, courses, period)
-                if len(courses) < 50:
-                    continue
-
-                for l3 in LETTERS:
-                    comb = l1 + l2 + l3
-                    log.info("Searching %s", comb)
-                    courses = bc_search(cfg, comb, period)
-                    self.process_courses(cfg, courses, period)
-                    if len(courses) < 50:
-                        continue
-
-                    for n1 in NUMBERS:
-                        comb = l1 + l2 + l3 + n1
-                        log.info("Searching %s", comb)
-                        courses = bc_search(cfg, comb, period)
-                        self.process_courses(cfg, courses, period)
-                        if len(courses) < 50:
-                            continue
-
-                        for n2 in NUMBERS:
-                            comb = l1 + l2 + l3 + n1 + n2
-                            log.info("Searching %s", comb)
-                            courses = bc_search(cfg, comb, period)
-                            self.process_courses(cfg, courses, period)
+            self._process_prefix(cfg, letter, courses, period)
 
         log.info("New courses: %s", self.new_courses)
         log.info("New sections: %s", self.new_sections)

@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 buscacursos-mcp = "bc_scraper.launcher:main"
+buscacursos-respaldar = "bc_scraper.respaldo:main"
 
 [tool.setuptools.packages.find]
 include = ["bc_scraper*"]
@@ -23,4 +24,4 @@ include = ["bc_scraper*"]
 version = {attr = "bc_scraper.__version__"}
 
 [tool.setuptools.package-data]
-bc_scraper = ["data/*.gz"]
+bc_scraper = ["data/*.gz", "data/*.xz", "data/periodos/*.xz", "data/README.md"]

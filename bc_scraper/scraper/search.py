@@ -1,11 +1,21 @@
 import re
 from html.parser import HTMLParser
 from time import sleep
-from .request import get_text
+from .request import CutPageError, get_text
 import logging
 from typing import List, Dict, Tuple, Union, Optional
 
 log = logging.getLogger("scraper")
+
+
+_NOT_PEOPLE = ("Dirección Docente", "(Sin Profesores)", "Por Fijar")
+
+
+def name_first(teachers: str) -> str:
+    """"Apellido Nombre,..." a "Nombre Apellido,...", sin tocar los textos que no son personas."""
+    return ",".join(
+        prof if prof in _NOT_PEOPLE else prof.split(" ")[-1] + " " + " ".join(prof.split(" ")[:-1])
+        for prof in teachers.split(","))
 
 
 class _BCParser(HTMLParser):
@@ -95,17 +105,7 @@ class _BCParser(HTMLParser):
         )
 
         # Turn profesor Apellido Nombre to Nombre Apellido
-        if course["teachers"] not in [
-            "Dirección Docente",
-            "(Sin Profesores)",
-            "Por Fijar",
-        ]:
-            course["teachers"] = ",".join(
-                [
-                    prof.split(" ")[-1] + " " + " ".join(prof.split(" ")[:-1])
-                    for prof in course["teachers"].split(",")
-                ]
-            )
+        course["teachers"] = name_first(course["teachers"])
 
         self.courses.append(course)
 
@@ -127,7 +127,7 @@ def bc_search(cfg, query: str, period: str, nrc: bool = False):
         sleep(5)
         resp = get_text({**cfg, "refresh": True}, url)
         if len(resp) < 1000 and cfg.get("raise-on-bad-page"):  # si no, se leería como "sin secciones"
-            raise Exception(f"Buscacursos respondió una página cortada ({len(resp)} caracteres)")
+            raise CutPageError(f"Buscacursos respondió una página cortada ({len(resp)} caracteres)")
 
     parser.feed(resp)
     return parser.courses
