@@ -7,7 +7,9 @@
   kovaxis/buscacursos-dl, el proyecto original (licencia MIT, ver `LICENSE`), guardada aquí para
   que siga disponible si ese repositorio desaparece.
   El archivo del release tiene fecha del 30 de diciembre de 2023: 2023-2 y 2024-1 son
-  preliminares y vienen sin salas, y 2021 no trae vacantes.
+  preliminares y vienen sin salas, 2023-2 además está incompleto (faltan secciones en siglas como
+  RII, DER o DNO), y 2021 no trae vacantes. Algunos textos de profesores vienen con las palabras
+  rotadas ("Fijar Por"); se corrigen al cargar, sin tocar el archivo.
   SHA-256: `84a7fdcd68e4c22ec245fba074214a7cc17fab889d553f2f522a1dd5b9e2cee9`.
 
 ## `periodos/`: una foto por semestre
@@ -20,7 +22,10 @@ desde estas fuentes (no son oficiales de la UC; no hay datos de 2020-3, 2023-3, 
 | 2020-1, 2020-2 | [diegocostares/CupoSmart](https://github.com/diegocostares/CupoSmart) `c9b89ea`, `backend/data/sections.csv` | GPL-3.0 | fecha desconocida |
 | 2025-2, 2026-1 | [jj-sm/buscacursos-dl](https://github.com/jj-sm/buscacursos-dl), release `2026-1`, `20252_20261.zip` | MIT, © 2021 Nicolás Mc Intyre | foto de marzo de 2026 |
 | 2025-1, 2025-3 | [JVeloz19/Horario](https://github.com/JVeloz19/Horario) `2cc41e4`, `planner/terms/202520.json` y `202524.json` | sin licencia | foto de diciembre de 2026 |
-| 2026-2, 2027-1 | [Keidiex/combinatoriauc](https://github.com/Keidiex/combinatoriauc) `1b63331`, `2026-2.json` y `2027-1.json` | sin licencia | fecha desconocida, sin vacantes por escuela; 2027-1 viene sin formato y muchos ramos sin escuela |
+| 2026-2, 2027-1 | [Keidiex/combinatoriauc](https://github.com/Keidiex/combinatoriauc) `1b63331`, `2026-2.json` y `2027-1.json` | sin licencia | fecha desconocida, sin vacantes por escuela; 2027-1 viene sin formato (la escuela que falta se completa con la de otros semestres) |
+
+Al convertir, los profesores quedan como "Nombre Apellido" y la escuela que falta se toma de
+otros semestres. 2025-1 está incompleto (faltan ramos o secciones en unidades como MUC, FIM o ADU).
 
 SHA-256 de los archivos originales:
 

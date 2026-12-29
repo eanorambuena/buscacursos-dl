@@ -16,7 +16,8 @@ import zipfile
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent.parent / "bc_scraper" / "data"
-# CupoSmart anonimizó estos textos revolviendo sus palabras.
+# Las fuentes traen estos textos con las palabras rotadas: el parser de Buscacursos pasaba de
+# "Apellido Nombre" a "Nombre Apellido" y algunas versiones rotaban también estos.
 _SHUFFLED = {"Docente Dirección": "Dirección Docente", "Fijar Por": "Por Fijar",
              "Profesores) (Sin": "(Sin Profesores)"}
 _DAYS = "lmwjvs"
@@ -24,6 +25,21 @@ _DAYS = "lmwjvs"
 _MODULES = [(n, h * 60 + m, h * 60 + m + 70) for n, (h, m) in enumerate(
     [(8, 20), (9, 40), (11, 0), (12, 20), (14, 50), (16, 10), (17, 30), (18, 50), (20, 10)], 1)]
 _TERMS = {"0": "1", "2": "2", "4": "3"}
+
+
+def unshuffle(text):
+    for wrong, right in _SHUFFLED.items():
+        text = text.replace(wrong, right)
+    return text
+
+
+def name_first(teachers):
+    """Como `bc_scraper.scraper.search`: "Apellido Nombre" pasa a "Nombre Apellido"."""
+    names = [name.strip() for name in teachers.split(",")]
+    return ",".join(
+        name if name in _SHUFFLED.values()
+        else " ".join(name.split(" ")[-1:] + name.split(" ")[:-1])
+        for name in names)
 
 
 def catalog():
@@ -42,7 +58,7 @@ def cell(value, room):
 
 def section(nrc, teachers, schedule, total, *, fmt="", campus="", english=None,
             removable=None, special=None, quota=None):
-    return {"nrc": str(nrc), "teachers": teachers, "schedule": schedule, "format": fmt,
+    return {"nrc": str(nrc), "teachers": unshuffle(teachers), "schedule": schedule, "format": fmt,
             "campus": campus, "is_english": english, "is_removable": removable,
             "is_special": special, "total_quota": int(total), "quota": quota or {}}
 
@@ -65,12 +81,6 @@ def cuposmart_schedule(text):
     return schedule
 
 
-def unshuffle(text):
-    for wrong, right in _SHUFFLED.items():
-        text = text.replace(wrong, right)
-    return text
-
-
 def from_cuposmart(path, periods):
     csv.field_size_limit(10 ** 9)
     with open(path, encoding="utf-8-sig", newline="") as text:
@@ -79,7 +89,7 @@ def from_cuposmart(path, periods):
                 continue
             add(periods[row["period"]], row["initials"], row["section"],
                 course(row["name"], row["credits"], row["school"], row["area"], row["category"]),
-                section(row["nrc"], unshuffle(row["teachers"]), cuposmart_schedule(row["schedule"]),
+                section(row["nrc"], row["teachers"], cuposmart_schedule(row["schedule"]),
                         row["total_quota"], fmt=row["format"], campus=row["campus"],
                         english=row["is_english"] == "t", removable=row["is_removable"] == "t",
                         special=row["is_special"] == "t"))
@@ -140,7 +150,7 @@ def from_horario(path, courses, known):
                     row["max"], fmt=row.get("f", ""), campus=row.get("ca", "")))
 
 
-def from_keid(path, courses):
+def from_keid(path, courses, known):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     for row in data if isinstance(data, list) else data["secciones"]:
         schedule = {}
@@ -148,8 +158,9 @@ def from_keid(path, courses):
             for day, module in block["modulos"]:
                 schedule[f"{day.lower()}{module}"] = cell(block["tipo"], block["sala"])
         add(courses, row["sigla"], row["seccion"],
-            course(row["nombre"], row["creditos"], row["escuela"]),
-            section(row["nrc"], row["profesor"].replace(" , ", ",").replace(", ", ","), schedule,
+            course(row["nombre"], row["creditos"],
+                   row["escuela"] or known.get(row["sigla"], {}).get("escuela", "")),
+            section(row["nrc"], name_first(row["profesor"]), schedule,
                     row["vacantes"]["total"], fmt=row.get("formato", ""), campus=row["campus"],
                     english=row.get("en_ingles"), removable=row.get("permite_retiro"),
                     special=row.get("requiere_aprob_especial")))
@@ -189,7 +200,7 @@ def main():
         write(horario_period(json.loads(Path(path).read_text(encoding="utf-8"))["term"]), courses)
     for path in args.keid:
         courses = {}
-        from_keid(path, courses)
+        from_keid(path, courses, known)
         write(Path(path).stem, courses)
 
 

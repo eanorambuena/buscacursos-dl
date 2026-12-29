@@ -236,17 +236,24 @@ def _recent_sections(query: str, periodo: str, by_nrc: bool, limite: int, explic
     try:
         return _live_sections(query, periodo, by_nrc, limite, explicit)
     except _Unconfirmed as err:
-        saved = _saved_sections(query, periodo, by_nrc, limite,
-                                f"La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca {periodo}.")
+        try:
+            saved = _saved_sections(
+                query, periodo, by_nrc, limite,
+                f"La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca {periodo}.")
+        except ImportError:  # Python sin lzma: no hay fotos
+            return err.result
         return saved if saved["total_secciones"] else err.result
     except _RetiredPeriod:
         return _saved_sections(query, periodo, by_nrc, limite, f"Buscacursos ya no ofrece {periodo}.")
-    except ToolError:
+    except ToolError as err:
         page = search_url(query, periodo, by_nrc)
-        saved = _saved_sections(
-            query, periodo, by_nrc, limite,
-            "Ahora no se pudo consultar a la UC, así que pueden estar desactualizados: para los datos "
-            f"actuales abre {page} con {_BROWSER}, o dale el enlace al usuario.")
+        try:
+            saved = _saved_sections(
+                query, periodo, by_nrc, limite,
+                "Ahora no se pudo consultar a la UC, así que pueden estar desactualizados: para los datos "
+                f"actuales abre {page} con {_BROWSER}, o dale el enlace al usuario.")
+        except ImportError:  # Python sin lzma: no hay fotos, importa el error en vivo
+            raise err from None
         if not saved["total_secciones"]:
             raise
         return saved
@@ -797,7 +804,10 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
 
 def _saved_quota(nrc: str, periodo: str, search: str, why: str) -> Optional[Dict[str, Any]]:
     """Los cupos totales guardados de un semestre reciente, si los hay."""
-    saved = historic.quota(nrc, periodo) if periodo in historic.LIVE_FIRST else None
+    try:
+        saved = historic.quota(nrc, periodo) if periodo in historic.LIVE_FIRST else None
+    except ImportError:  # Python sin lzma: no hay fotos
+        return None
     if not saved:
         return None
     return {"nrc": nrc, "periodo": periodo, "vacantes": saved,

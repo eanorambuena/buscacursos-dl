@@ -36,8 +36,8 @@ Buscacursos deja de mostrar los periodos antiguos. Para guardarlos antes, desde 
 uvx --from https://github.com/eanorambuena/buscacursos-dl/archive/refs/heads/main.zip buscacursos-respaldar
 ```
 
-Escribe `respaldo-buscacursos.json.xz` en la carpeta actual, sin vacantes, programas ni
-requisitos. Si la UC pide su verificación anti-bots, se detiene.
+Escribe `respaldo-buscacursos.json.xz` en la carpeta actual, con los cupos totales por sección, sin vacantes disponibles,
+programas ni requisitos. Si la UC pide su verificación anti-bots, se detiene.
 
 ## Instalar
 

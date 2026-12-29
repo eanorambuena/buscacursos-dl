@@ -29,7 +29,6 @@ from bc_scraper.actions.collect import CollectCourses, build_course, build_secti
 from bc_scraper.actions.schedule import process_schedule  # noqa: E402
 from bc_scraper.scraper import request, search, search_catalogo  # noqa: E402
 from bc_scraper.scraper.request import BotChallengeError, CutPageError  # noqa: E402
-from bc_scraper.scraper.request import BotChallengeError  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
 RAW_SECTION = {
@@ -652,6 +651,14 @@ class HistoricPeriodsTest(unittest.TestCase):
             for thread in threads:
                 thread.join()
         self.assertEqual(load.call_count, 1)
+
+    def test_snapshot_without_lzma_keeps_the_live_error(self):
+        with mock.patch.dict(sys.modules, {"lzma": None}):
+            historic._load.cache_clear()
+            historic._load_period.cache_clear()
+            with mock.patch.object(mcp_server, "_live_sections", side_effect=ToolError("la UC no responde")):
+                with self.assertRaisesRegex(ToolError, "la UC no responde"):
+                    mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1")
 
     def test_server_imports_without_lzma(self):
         code = "import sys; sys.modules['lzma'] = None; import bc_scraper.mcp_server"

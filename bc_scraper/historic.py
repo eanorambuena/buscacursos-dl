@@ -13,12 +13,16 @@ PERIODS = ("2027-1", "2026-2", "2026-1", "2025-3", "2025-2", "2025-1", *_TOGETHE
 # Semestres que Buscacursos puede seguir ofreciendo: primero se le pregunta a la UC.
 LIVE_FIRST = tuple(period for period in PERIODS if period >= "2025")
 _FILE = "historico-2021-2024.json.xz"
+# El archivo de 2021-2024 es copia sin cambios: estos textos vienen con las palabras rotadas.
+_SHUFFLED = {"Docente Dirección": "Dirección Docente", "Fijar Por": "Por Fijar",
+             "Profesores) (Sin": "(Sin Profesores)"}
 _COURSE_KEYS = ("name", "credits", "school", "area", "category")
 # La foto es el release `universal-5` del proyecto original, publicado el 30 de diciembre de 2023:
 # 2023-2 y 2024-1 vienen sin salas y 2024-1 es anterior al inicio de sus clases.
 _DATE = "publicada en diciembre de 2023"
 _NOTES = {
-    "2023-2": "Viene sin salas asignadas.",
+    "2023-2": "Viene sin salas asignadas y es incompleta: faltan secciones en algunas siglas "
+              "(p. ej. RII, DER, DNO).",
     "2024-1": "Es la programación preliminar, anterior al inicio de clases y sin salas: profesores, "
               "horarios y secciones pudieron cambiar.",
 }
@@ -29,13 +33,13 @@ _DECEMBER = ("Foto de diciembre de 2026. No indica si un curso es en inglés o r
 _MARCH = "Foto de marzo de 2026."
 _COMMUNITY = "Foto recopilada por la comunidad, sin fecha registrada."
 _OWN_NOTES = {
-    "2027-1": f"{_COMMUNITY} No trae formato, curso en inglés ni desglose de vacantes, "
-              "y a muchos ramos les falta la escuela.",
+    "2027-1": f"{_COMMUNITY} No trae formato, curso en inglés ni desglose de vacantes.",
     "2026-2": f"{_COMMUNITY} No trae el desglose de vacantes por escuela.",
     "2026-1": _MARCH,
     "2025-3": _DECEMBER,
     "2025-2": _MARCH,
-    "2025-1": _DECEMBER,
+    "2025-1": f"{_DECEMBER} Está incompleta: faltan ramos o secciones de algunas unidades "
+              "(p. ej. MUC, FIM, ADU).",
     "2020-2": _CUPOSMART,
     "2020-1": _CUPOSMART,
 }
@@ -103,6 +107,9 @@ def _load() -> Dict[str, Dict[str, Dict[str, Any]]]:
     for initials, course in data.items():
         for period, instance in course.get("instances", {}).items():
             if instance.get("sections"):
+                for section in instance["sections"].values():
+                    for wrong, right in _SHUFFLED.items():
+                        section["teachers"] = section["teachers"].replace(wrong, right)
                 periods.setdefault(period, {})[initials] = instance
     return periods
 
