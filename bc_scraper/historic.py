@@ -49,8 +49,12 @@ _load_lock = threading.Lock()
 def note(period: str) -> str:
     """De cuándo son los datos de `period` y qué les falta."""
     if period in _OWN_NOTES:
-        return _OWN_NOTES[period]
-    return " ".join(filter(None, (f"Foto {_DATE}.", _NOTES.get(period))))
+        text = _OWN_NOTES[period]
+    else:
+        text = " ".join(filter(None, (f"Foto {_DATE}.", _NOTES.get(period))))
+    if period < "2023-2":
+        text += " Ojo: las horas de los módulos de entonces pueden no coincidir con las actuales."
+    return text
 
 
 def has_quota(courses: Dict[str, Any], period: str) -> bool:

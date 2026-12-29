@@ -60,6 +60,11 @@ class SnapshotTests(unittest.TestCase):
 
 
 class NoteTests(unittest.TestCase):
+    def test_old_periods_warn_about_module_times(self):
+        for period in historic.PERIODS:
+            old = period < "2023-2"
+            self.assertEqual("horas de los módulos" in historic.note(period), old, period)
+
     def test_incomplete_periods_say_so(self):
         for period in ("2023-2", "2025-1"):
             self.assertIn("faltan", historic.note(period), period)
