@@ -58,7 +58,7 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 | Herramienta | Qué hace |
 |---|---|
 | `listar_periodos` | Periodos que Buscacursos ofrece hoy (y cuál es el actual), más los antiguos guardados. |
-| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. De 2021-1 a 2024-1 (sin 2023-3), desde una [foto guardada](bc_scraper/data/README.md). |
+| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. De 2020-1 a 2024-1 (sin 2020-3 ni 2023-3), desde una [foto guardada](bc_scraper/data/README.md); de 2025-1 a 2027-1, en vivo con la foto de respaldo. |
 | `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
 | `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias, leídos en vivo (y guardados en el caché). |
 | `consultar_catalogo` | Preguntas sobre todos los ramos a la vez con SQL de solo lectura sobre el caché local, p. ej. qué ramos piden MAT1610 o qué programas mencionan un tema. Dice la fecha de los datos. |
@@ -66,7 +66,7 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 | `listar_recetas`, `guardar_receta`, `ejecutar_receta` | Scripts en Python que Claude escribe con buscacursos-dl para preguntas que ninguna herramienta cubre; corren aislados (ver abajo). |
 | `actualizar_extension` | Revisa el repositorio y deja lista la versión nueva, si la hay. |
 | `obtener_programa` | Texto del programa del curso, leído en vivo (y guardado en el caché). |
-| `obtener_vacantes` | Vacantes de una sección por escuela. De 2022-1 a 2024-1 (sin 2023-3) sale de una foto guardada, que no siempre lo tiene. |
+| `obtener_vacantes` | Vacantes de una sección por escuela. De periodos antiguos, o si la UC no responde, sale de una foto guardada, que no siempre lo tiene. |
 
 **Caché del catálogo.** El paquete trae una foto de los ~43 000 ramos de Catálogo UC con todo lo que Catálogo UC dice de cada uno (nombre en inglés, descripción, créditos, escuela, vigencia, requisitos, restricciones, equivalencias) y sus programas (el de cada ramo que tiene uno), descargada completa al publicar cada versión, y cada respuesta en vivo la actualiza (en la carpeta de caché del usuario: `%LOCALAPPDATA%\buscacursos-dl` en Windows, `~/Library/Caches/buscacursos-dl` en macOS, `~/.cache/buscacursos-dl` en Linux; `BC_CACHE_DIR` la cambia). Las preguntas sobre un ramo se responden en vivo; las preguntas sobre muchos ramos salen del caché al instante, con la fecha de los datos, y Claude ofrece refrescarlos si hace falta (*stale-while-revalidate*).
 

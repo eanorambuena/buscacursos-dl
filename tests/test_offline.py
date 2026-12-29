@@ -28,6 +28,7 @@ from bc_scraper import historic, mcp_server  # noqa: E402
 from bc_scraper.actions.collect import CollectCourses, build_course, build_section  # noqa: E402
 from bc_scraper.actions.schedule import process_schedule  # noqa: E402
 from bc_scraper.scraper import request, search, search_catalogo  # noqa: E402
+from bc_scraper.scraper.request import BotChallengeError, CutPageError  # noqa: E402
 from bc_scraper.scraper.request import BotChallengeError  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 
@@ -217,7 +218,7 @@ class McpServerTest(unittest.TestCase):
         # UC_0001 (Voces. Diálogo Ciudadano y Bien Común) existe en Buscacursos y Catálogo UC.
         voces = {**RAW_SECTION, "initials": "UC_0001", "name": "Voces. Diálogo Ciudadano y Bien Común"}
         with mock.patch.object(mcp_server, "bc_search", return_value=[voces]) as bc:
-            result = mcp_server.buscar_secciones(sigla="uc_0001", periodo="2026-1")
+            result = mcp_server.buscar_secciones(sigla="uc_0001", periodo="2027-2")
         self.assertEqual(bc.call_args.args[1], "UC_0001")
         self.assertIn("UC_0001", result["cursos"])
         for sigla in ("UC_0001", "UC_", "UC_00"):
@@ -231,7 +232,7 @@ class McpServerTest(unittest.TestCase):
     def test_buscar_secciones_groups_and_truncates(self):
         second = {**RAW_SECTION, "nrc": "10027", "section": 2}
         with mock.patch.object(mcp_server, "bc_search", return_value=[RAW_SECTION, second]):
-            result = mcp_server.buscar_secciones(sigla="iic1103", periodo="2026-1", limite=1)
+            result = mcp_server.buscar_secciones(sigla="iic1103", periodo="2027-2", limite=1)
         self.assertEqual(result["total_secciones"], 2)
         self.assertTrue(result["truncado"])
         section = result["cursos"]["IIC1103"]["sections"]["1"]
@@ -248,29 +249,29 @@ class McpServerTest(unittest.TestCase):
 
     def test_a_cut_buscacursos_page_is_not_a_course_without_sections(self):
         with mock.patch.object(search, "sleep"), mock.patch.object(search, "get_text", return_value="corta"):
-            self.assertEqual(search.bc_search({}, "IIC2233", "2026-1"), [])  # la CLI, como siempre
+            self.assertEqual(search.bc_search({}, "IIC2233", "2027-2"), [])  # la CLI, como siempre
             with mock.patch.object(mcp_server, "bc_periods",
-                                   return_value=[{"periodo": "2026-1", "nombre": "2026-1", "actual": True}]), \
+                                   return_value=[{"periodo": "2027-2", "nombre": "2027-2", "actual": True}]), \
                     self.assertRaisesRegex(ToolError, "página cortada"):
-                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1")
+                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2027-2")
 
     def test_a_buscacursos_page_that_arrives_whole_the_second_time_is_used(self):
         whole = "<html>" + " " * 1000 + "</html>"
         with mock.patch.object(search, "sleep"), \
                 mock.patch.object(search, "get_text", side_effect=["corta", whole]) as get:
-            self.assertEqual(search.bc_search({"raise-on-bad-page": True}, "IIC2233", "2026-1"), [])
+            self.assertEqual(search.bc_search({"raise-on-bad-page": True}, "IIC2233", "2027-2"), [])
         self.assertEqual(get.call_count, 2)
 
     def test_a_cut_page_of_a_retired_period_lists_the_valid_ones(self):
         now = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
-        for periods, said in ((now, "ya no ofrece el periodo 2025-1.*2026-3"), ([], "página cortada")):
+        for periods, said in ((now, "ya no ofrece el periodo 2024-2.*2026-3"), ([], "página cortada")):
             with mock.patch.object(search, "sleep"), mock.patch.object(search, "get_text", return_value="corta"), \
                     mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
                     self.assertRaisesRegex(ToolError, said):
-                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
+                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-2")
         with mock.patch.object(search, "get_text", side_effect=ValueError("otra falla")), \
                 mock.patch.object(mcp_server, "bc_periods") as periods, self.assertRaisesRegex(ToolError, "otra falla"):
-            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-2")
         periods.assert_not_called()  # otra falla no es señal de un periodo antiguo
 
     def test_catalog_search_is_bounded(self):
@@ -287,7 +288,7 @@ class McpServerTest(unittest.TestCase):
 
     def test_sigla_and_nrc_together_is_an_error(self):
         with self.assertRaises(ToolError):
-            mcp_server.buscar_secciones(sigla="IIC2233", nrc="10026", periodo="2026-1")
+            mcp_server.buscar_secciones(sigla="IIC2233", nrc="10026", periodo="2027-2")
 
     def test_catalog_requests_carry_no_buscacursos_cookies(self):
         self.assertNotIn("cookies", mcp_server._CATALOG)
@@ -335,17 +336,17 @@ class McpServerTest(unittest.TestCase):
     def test_challenge_does_not_give_up_on_the_other_tools(self):
         # A menudo la UC bloquea solo las vacantes (docs/MCP.md): un bloqueo no debe hacer que
         # Claude deje de usar las otras herramientas de Buscacursos en toda la conversación.
-        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2027-2"))
         self.assertNotIn("en esta conversación", msg)
         self.assertIn("Las otras herramientas de Buscacursos pueden seguir funcionando", msg)
 
     def test_challenge_on_sections_gives_the_exact_page(self):
-        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="iic2233", periodo="2026-1"))
-        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233", msg)
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="iic2233", periodo="2027-2"))
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_sigla=IIC2233", msg)
         self.assertIn("las secciones de la sigla IIC2233", msg)
         self.assertNotIn("cookie", msg.lower())
-        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(nrc="10026", periodo="2026-1"))
-        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026", msg)
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(nrc="10026", periodo="2027-2"))
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_nrc=10026", msg)
         self.assertIn("las secciones del NRC 10026", msg)
         self.assertNotIn("cookie", msg.lower())
 
@@ -375,29 +376,29 @@ class McpServerTest(unittest.TestCase):
 
     def test_challenge_after_empty_search_says_what_to_read(self):
         # La búsqueda no trajo secciones y la consulta de periodos que sigue es la bloqueada.
-        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1"),
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2027-2"),
                                         bc_search=mock.Mock(return_value=[]))
-        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233", msg)
-        self.assertIn("lee ahí si hay secciones de la sigla IIC2233 en 2026-1 y, si no, en qué periodos "
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_sigla=IIC2233", msg)
+        self.assertIn("lee ahí si hay secciones de la sigla IIC2233 en 2027-2 y, si no, en qué periodos "
                       "(selector de semestre)", msg)
         self.assertNotIn("lee ahí los datos", msg)
 
     def test_challenge_on_quota_falls_back_to_the_nrc_search(self):
         # El fragmento AJAX de vacantes abierto solo puede verse vacío: se da también la búsqueda.
-        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
-        self.assertIn("si sale vacía, abre https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026 "
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2027-2"))
+        self.assertIn("si sale vacía, abre https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_nrc=10026 "
                       "y mira ahí el detalle de vacantes por escuela del NRC", msg)
         self.assertNotIn("y abre ahí", msg)
 
     def test_challenge_gives_the_user_the_page_a_person_can_read(self):
         # Sin navegador, el usuario recibe la búsqueda del NRC, no el fragmento AJAX de vacantes.
-        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
-        self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_nrc=10026 "
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2027-2"))
+        self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_nrc=10026 "
                       "al usuario", msg)
         # Sin navegador, la persona también necesita saber qué buscar en esa página.
         self.assertIn("explícale qué buscar ahí (lo mismo que leerías tú)", msg)
-        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2026-1"))
-        self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2026-1&cxml_sigla=IIC2233 "
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233", periodo="2027-2"))
+        self.assertIn("Si no tienes navegador, dale https://buscacursos.uc.cl/?cxml_semestre=2027-2&cxml_sigla=IIC2233 "
                       "al usuario", msg)
 
     def test_blank_or_unfilled_cookies_count_as_none(self):
@@ -440,8 +441,8 @@ class McpServerTest(unittest.TestCase):
         self.assertNotIn("cookie", str(ctx.exception).lower())
 
     def test_challenge_on_quota_gives_the_exact_page(self):
-        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2026-1"))
-        self.assertIn("https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc=10026&termcode=2026-1", msg)
+        msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026", periodo="2027-2"))
+        self.assertIn("https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc=10026&termcode=2027-2", msg)
         self.assertNotIn("cookie", msg.lower())
 
     def test_challenge_error_from_recipes_points_to_the_browser(self):
@@ -556,7 +557,7 @@ class McpServerTest(unittest.TestCase):
         with mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
                 mock.patch.object(mcp_server, "bc_search", return_value=[]), \
                 self.assertRaisesRegex(ToolError, "2026-3"):
-            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-2")
 
     def test_current_period_falls_back_to_first(self):
         periods = [{"periodo": "2026-2", "nombre": "x", "actual": False}]
@@ -576,7 +577,35 @@ class HistoricPeriodsTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_periods_constant_matches_the_data(self):
-        self.assertEqual(sorted(historic._periods(), reverse=True), list(historic.PERIODS))
+        files = {path.name.split(".")[0] for path in (Path(historic.__file__).parent / "data/periodos").glob("*.xz")}
+        self.assertEqual(sorted(files | set(historic._periods()), reverse=True), list(historic.PERIODS))
+        self.assertEqual(historic.LIVE_FIRST, tuple(p for p in historic.PERIODS if p >= "2025"))
+
+    def test_every_saved_period_loads_with_the_live_shape(self):
+        sample = historic._period_data("2024-1")["IIC2233"]
+        for period in historic.PERIODS:
+            courses = historic._period_data(period)
+            self.assertGreater(len(courses), 50, period)  # TAV (-3) tiene pocos ramos
+            for course in courses.values():
+                self.assertEqual(set(course), set(sample), period)
+                for section in course["sections"].values():
+                    self.assertEqual(set(section), set(sample["sections"]["1"]), period)
+
+    def test_old_saved_periods_never_ask_uc(self):
+        for period in ("2020-1", "2020-2"):
+            result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=period)
+            self.assertGreater(result["total_secciones"], 0, period)
+            self.assertIn("CupoSmart", result["aviso"])
+            nrc = result["cursos"]["IIC2233"]["sections"]["1"]["nrc"]
+            self.assertEqual(mcp_server.obtener_vacantes(nrc=nrc, periodo=period)["vacantes"], {})
+
+    def test_a_period_file_is_read_once_and_only_when_asked(self):
+        historic.cache_clear()
+        self.addCleanup(historic.cache_clear)
+        with mock.patch.object(historic.json, "load", wraps=historic.json.load) as load:
+            historic.search("IIC2233", "2020-1", False, 1)
+            historic.search("IIC2233", "2020-1", False, 1)
+        self.assertEqual(load.call_count, 1)
 
     def test_sections_by_sigla(self):
         result = mcp_server.buscar_secciones(sigla="iic2233", periodo=" 2024-1 ")
@@ -608,8 +637,8 @@ class HistoricPeriodsTest(unittest.TestCase):
         self.assertNotIn("buscar_en_catalogo", aviso)
 
     def test_parallel_first_calls_load_the_snapshot_once(self):
-        historic._periods.cache_clear()
-        self.addCleanup(historic._periods.cache_clear)
+        historic.cache_clear()
+        self.addCleanup(historic.cache_clear)
         real_load = json.load
 
         def slow_load(*args, **kwargs):
@@ -689,6 +718,95 @@ class HistoricPeriodsTest(unittest.TestCase):
         self.assertEqual(result[0], now[0])
         self.assertEqual([p["periodo"] for p in result[1:]], list(historic.PERIODS))
         self.assertTrue(all(p["guardado"] and not p["actual"] for p in result[1:]))
+
+
+class SavedFallbackTest(unittest.TestCase):
+    """Semestres recientes: primero la UC en vivo; la foto guardada solo si la UC no responde o ya no los da."""
+
+    PERIOD = "2026-1"
+
+    def setUp(self):
+        cookies = mock.patch.dict(mcp_server._LIVE, {"cookies": None})
+        cookies.start()
+        self.addCleanup(cookies.stop)
+
+    def _uc(self, **patches):
+        patcher = mock.patch.multiple(mcp_server, **patches)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _blocked(self):
+        return mock.Mock(side_effect=BotChallengeError("verificación"))
+
+    def _offers(self, *periods):
+        return mock.Mock(return_value=[{"periodo": p, "nombre": p, "actual": False} for p in periods])
+
+    def _with_quota(self):
+        for course in historic._period_data(self.PERIOD).values():
+            for section in course["sections"].values():
+                if section["quota"]:
+                    return section
+        self.fail("ninguna sección trae desglose")
+
+    def test_live_answer_wins(self):
+        self._uc(bc_search=mock.Mock(return_value=[RAW_SECTION]))
+        result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+        self.assertNotIn("aviso", result)
+        self.assertEqual(result["total_secciones"], 1)
+
+    def test_blocked_uc_answers_from_the_snapshot_and_says_how_to_get_current_data(self):
+        self._uc(bc_search=self._blocked())
+        result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+        self.assertGreater(result["total_secciones"], 0)
+        for said in ("foto guardada", "marzo de 2026", "no se pudo consultar", "navegador",
+                     search.search_url("IIC2233", self.PERIOD)):
+            self.assertIn(said, result["aviso"])
+        self.assertNotIn("available_quota", result["cursos"]["IIC2233"]["sections"]["1"])
+
+    def test_blocked_uc_without_saved_matches_is_still_an_error(self):
+        self._uc(bc_search=self._blocked())
+        with self.assertRaisesRegex(ToolError, "cxml_sigla=ZZZ9999"):
+            mcp_server.buscar_secciones(sigla="ZZZ9999", periodo=self.PERIOD)
+
+    def test_retired_period_with_a_cut_page_needs_no_link(self):
+        self._uc(bc_search=mock.Mock(side_effect=CutPageError("cortada"), __name__="search"),
+                 bc_periods=self._offers("2027-2"))
+        aviso = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)["aviso"]
+        self.assertIn("ya no ofrece", aviso)
+        self.assertNotIn("https://", aviso)
+
+    def test_empty_answer_for_a_retired_period_uses_the_snapshot(self):
+        self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=self._offers("2027-2"))
+        result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+        self.assertGreater(result["total_secciones"], 0)
+        self.assertIn("ya no ofrece", result["aviso"])
+        result = mcp_server.buscar_secciones(sigla="ZZZ9999", periodo=self.PERIOD)
+        self.assertEqual(result["total_secciones"], 0)
+        self.assertIn("foto guardada", result["aviso"])
+
+    def test_empty_answer_for_an_offered_period_stays_empty(self):
+        self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=self._offers(self.PERIOD))
+        result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+        self.assertEqual(result["total_secciones"], 0)
+        self.assertNotIn("foto guardada", result["aviso"])
+
+    def test_live_vacancies_win(self):
+        self._uc(banner_quota=mock.Mock(return_value={"Vacantes libres": 3}))
+        result = mcp_server.obtener_vacantes(nrc="10026", periodo=self.PERIOD)
+        self.assertEqual(result, {"nrc": "10026", "periodo": self.PERIOD, "vacantes": {"Vacantes libres": 3}})
+
+    def test_blocked_vacancies_give_the_saved_total_quota(self):
+        section = self._with_quota()
+        self._uc(banner_quota=self._blocked())
+        result = mcp_server.obtener_vacantes(nrc=section["nrc"], periodo=self.PERIOD)
+        self.assertEqual(result["vacantes"], section["quota"])
+        self.assertIn("no las que quedan", result["aviso"])
+        self.assertIn("navegador", result["aviso"])
+
+    def test_blocked_vacancies_without_a_saved_breakdown_are_still_an_error(self):
+        self._uc(banner_quota=self._blocked())
+        with self.assertRaisesRegex(ToolError, "informacionVacReserva"):
+            mcp_server.obtener_vacantes(nrc="1", periodo=self.PERIOD)
 
 
 class DistributionTest(unittest.TestCase):

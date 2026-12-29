@@ -28,8 +28,8 @@
     }
   },
   "tools": [
-    {"name": "listar_periodos", "description": "Periodos consultables: los que Buscacursos ofrece hoy y los antiguos guardados (2021-1 a 2024-1)."},
-    {"name": "buscar_secciones", "description": "Secciones de un periodo por sigla, prefijo o NRC: profesores, horario, sala y vacantes. De 2021-1 a 2024-1 (sin 2023-3), desde una foto guardada."},
+    {"name": "listar_periodos", "description": "Periodos consultables: los que Buscacursos ofrece hoy y los guardados (desde 2020-1)."},
+    {"name": "buscar_secciones", "description": "Secciones de un periodo por sigla, prefijo o NRC: profesores, horario, sala y vacantes. Desde 2020-1 hay fotos guardadas para los periodos que la UC ya no ofrece o si no responde."},
     {"name": "buscar_en_catalogo", "description": "Ramos de Catálogo UC por sigla, prefijo o nombre."},
     {"name": "obtener_requisitos", "description": "Prerrequisitos, restricciones y equivalencias de un ramo, revalidados contra Catálogo UC."},
     {"name": "consultar_catalogo", "description": "Preguntas sobre todos los ramos a la vez (p. ej. qué ramos piden MAT1610) con SQL de solo lectura sobre el caché local."},
@@ -39,7 +39,7 @@
     {"name": "ejecutar_receta", "description": "Corre una receta con límites (solo sitios de la UC, escribe solo en su carpeta de salidas). Es una barrera contra descuidos, no un aislamiento: revisa el script antes de aceptar."},
     {"name": "actualizar_extension", "description": "Revisa el repositorio y descarga la versión nueva de la extensión, si la hay."},
     {"name": "obtener_programa", "description": "Programa oficial del ramo."},
-    {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa; de 2022-1 a 2024-1, desde una foto guardada que no siempre lo tiene."}
+    {"name": "obtener_vacantes", "description": "Desglose de vacantes de una sección por escuela o programa; de periodos antiguos, desde una foto guardada que no siempre lo tiene."}
   ],
   "user_config": {
     "bc_cookies": {
