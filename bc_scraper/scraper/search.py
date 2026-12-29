@@ -8,6 +8,16 @@ from typing import List, Dict, Tuple, Union, Optional
 log = logging.getLogger("scraper")
 
 
+_NOT_PEOPLE = ("Dirección Docente", "(Sin Profesores)", "Por Fijar")
+
+
+def name_first(teachers: str) -> str:
+    """"Apellido Nombre,..." a "Nombre Apellido,...", sin tocar los textos que no son personas."""
+    return ",".join(
+        prof if prof in _NOT_PEOPLE else prof.split(" ")[-1] + " " + " ".join(prof.split(" ")[:-1])
+        for prof in teachers.split(","))
+
+
 class _BCParser(HTMLParser):
     toogle: bool
     nested: int
@@ -95,17 +105,7 @@ class _BCParser(HTMLParser):
         )
 
         # Turn profesor Apellido Nombre to Nombre Apellido
-        if course["teachers"] not in [
-            "Dirección Docente",
-            "(Sin Profesores)",
-            "Por Fijar",
-        ]:
-            course["teachers"] = ",".join(
-                [
-                    prof.split(" ")[-1] + " " + " ".join(prof.split(" ")[:-1])
-                    for prof in course["teachers"].split(",")
-                ]
-            )
+        course["teachers"] = name_first(course["teachers"])
 
         self.courses.append(course)
 

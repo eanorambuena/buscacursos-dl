@@ -9,6 +9,7 @@ no descarga ni ejecuta nada de ellas.
 import argparse
 import csv
 import gzip
+import html
 import io
 import json
 import lzma
@@ -122,8 +123,8 @@ def minutes(clock):
 def horario_schedule(meetings):
     schedule = {}
     for kind, days, start, end, room, *date in meetings:
-        # Con fecha son pruebas puntuales, no el horario semanal.
-        if date or not start or not end:
+        # Las pruebas (EXAM, INT1...) y lo que tiene fecha no son el horario semanal.
+        if date or kind.startswith(("EXAM", "INT")) or not start or not end:
             continue
         first, last = minutes(start), minutes(end)
         inside = [n for n, begin, finish in _MODULES if first <= begin and finish <= last]
@@ -145,8 +146,9 @@ def from_horario(path, courses, known):
         initials = row["c"]
         school = known.get(initials, {}).get("escuela", "")
         area = ", ".join(data["areas"].get(code, code) for code in row.get("a", []))
-        add(courses, initials, row["s"], course(row["t"], row["cr"], school, area),
-            section(row["n"], ",".join(row.get("p", [])), horario_schedule(row.get("m", [])),
+        name = html.unescape(row["t"])
+        add(courses, initials, row["s"], course(name, row["cr"], school, area),
+            section(row["n"], html.unescape(",".join(row.get("p", []))), horario_schedule(row.get("m", [])),
                     row["max"], fmt=row.get("f", ""), campus=row.get("ca", "")))
 
 

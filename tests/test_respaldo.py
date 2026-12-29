@@ -74,6 +74,20 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(self._run(self._uc(rows), args=["2026-1"]), 0)
         self.assertEqual(self._saved_sections(), 120)
 
+    def test_searches_letters_after_the_numbers(self):
+        rows = [_row("BIO2950", str(n), n) for n in range(1, 51)]
+        rows += [_row("BIO295A", "51", 1), _row("ESM01PS", "52", 1)]
+        rows += [_row("ESM0100", str(52 + n), n) for n in range(1, 51)]
+        self._run(self._uc(rows), args=["2026-1"])
+        self.assertIn("BIO295A", self._read())
+        self.assertIn("ESM01PS", self._read())
+
+    def test_creates_the_output_folder_before_downloading(self):
+        self.out = os.path.join(os.path.dirname(self.out), "nueva", "respaldo.json.xz")
+        rows = [_row()]
+        self.assertEqual(self._run(self._uc(rows), args=["2026-1"]), 0)
+        self.assertIn("IIC2233", self._read())
+
     def test_warns_when_a_search_stays_capped(self):
         rows = [_row("DER0001", str(n), n) for n in range(1, 61)]
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
@@ -88,6 +102,20 @@ class BackupTest(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertLogs("scraper"):
             self.assertEqual(self._run(self._uc(rows), args=["2026-1"]), 1)
         self.assertIn("IIC2233-2", err.getvalue())
+        self.assertEqual(self._saved_sections(), 1)
+
+    def test_an_incomplete_rerun_keeps_the_sections_saved_before(self):
+        rows = [_row(), _row(nrc="2", section=2)]
+        self.assertEqual(self._run(self._uc(rows), args=["2026-1"]), 0)
+        rows[1]["schedule"] = None
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertLogs("scraper"):
+            self.assertEqual(self._run(self._uc(rows), args=["2026-1"]), 1)
+        self.assertEqual(self._saved_sections(), 2)
+
+    def test_a_complete_rerun_drops_cancelled_sections(self):
+        rows = [_row(), _row(nrc="2", section=2)]
+        self._run(self._uc(rows), args=["2026-1"])
+        self._run(self._uc(rows[:1]), args=["2026-1"])
         self.assertEqual(self._saved_sections(), 1)
 
     def test_an_error_page_is_not_read_as_no_sections(self):

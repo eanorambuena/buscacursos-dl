@@ -15,17 +15,19 @@
 ## `periodos/`: una foto por semestre
 
 Mismo formato que `historico-2021-2024.json.xz`, convertidas con `scripts/build_periods.py`
-desde estas fuentes (no son oficiales de la UC; no hay datos de 2020-3, 2023-3, 2024-2 ni 2024-3):
+desde estas fuentes (no son oficiales de la UC; no hay datos de 2020-3, 2023-3, 2024-2, 2024-3 ni 2026-3):
 
 | Periodos | Fuente (commit o release) | Licencia | Limitaciones |
 |---|---|---|---|
 | 2020-1, 2020-2 | [diegocostares/CupoSmart](https://github.com/diegocostares/CupoSmart) `c9b89ea`, `backend/data/sections.csv` | GPL-3.0 | fecha desconocida |
 | 2025-2, 2026-1 | [jj-sm/buscacursos-dl](https://github.com/jj-sm/buscacursos-dl), release `2026-1`, `20252_20261.zip` | MIT, © 2021 Nicolás Mc Intyre | foto de marzo de 2026 |
 | 2025-1, 2025-3 | [JVeloz19/Horario](https://github.com/JVeloz19/Horario) `2cc41e4`, `planner/terms/202520.json` y `202524.json` | sin licencia | foto de diciembre de 2026 |
-| 2026-2, 2027-1 | [Keidiex/combinatoriauc](https://github.com/Keidiex/combinatoriauc) `1b63331`, `2026-2.json` y `2027-1.json` | sin licencia | fecha desconocida, sin vacantes por escuela; 2027-1 viene sin formato (la escuela que falta se completa con la de otros semestres) |
+| 2026-2, 2027-1 | [Keidiex/combinatoriauc](https://github.com/Keidiex/combinatoriauc) `1b63331`, `data/2026-2.json` y `data/2027-1.json` | sin licencia | fotos del 1 y del 23 de diciembre de 2026 (según sus `.meta.json`), sin vacantes por escuela, área ni categoría; 2027-1 viene sin formato (la escuela que falta se completa con la de otros semestres) |
 
 Al convertir, los profesores quedan como "Nombre Apellido" y la escuela que falta se toma de
-otros semestres. 2025-1 está incompleto (faltan ramos o secciones en unidades como MUC, FIM o ADU).
+otros semestres. 2025-1 está incompleto (faltan ramos o secciones en unidades como MUC, FIM o ADU). 2025-1 y
+2025-3 no traen categoría y sus profesores vienen con nombre completo, a diferencia de los demás
+periodos.
 
 SHA-256 de los archivos originales:
 

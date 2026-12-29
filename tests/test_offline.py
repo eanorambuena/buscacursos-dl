@@ -76,6 +76,14 @@ class PeriodsTest(unittest.TestCase):
 CHALLENGE = "<title>Verificación de Seguridad</title>"
 
 
+class TeacherNameTest(unittest.TestCase):
+    def test_placeholders_are_not_reordered_even_next_to_a_name(self):
+        self.assertEqual(search.name_first("Dirección Docente,Zaviezo Tania"),
+                         "Dirección Docente,Tania Zaviezo")
+        self.assertEqual(search.name_first("Por Fijar"), "Por Fijar")
+        self.assertEqual(search.name_first("(Sin Profesores)"), "(Sin Profesores)")
+
+
 class BotChallengeTest(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.dict(request.cache, clear=True)
@@ -100,6 +108,13 @@ class BotChallengeTest(unittest.TestCase):
         self.assertEqual(request.get_text_raw({}, "https://x", "k-4xx", fetch), "lento")
         fetch.assert_called_once()
         self.assertNotIn("k-4xx", request.cache)
+
+    def test_challenge_sent_with_an_error_status_is_still_recognised(self):
+        fetch = mock.Mock(side_effect=request.ClientErrorPage(403, CHALLENGE))
+        cfg = {"raise-on-client-error": True, "raise-on-challenge": True, "disable-cache": True}
+        with mock.patch.object(request, "sleep"), self.assertRaises(request.BotChallengeError):
+            request.get_text_raw(cfg, "https://x", "k-403", fetch)
+        fetch.assert_called_once()
 
     def test_retries_are_configurable(self):
         fetch = mock.Mock(side_effect=OSError("red caída"))
@@ -790,6 +805,26 @@ class SavedFallbackTest(unittest.TestCase):
         result = mcp_server.buscar_secciones(sigla="ZZZ9999", periodo=self.PERIOD)
         self.assertEqual(result["total_secciones"], 0)
         self.assertIn("foto guardada", result["aviso"])
+
+    def test_period_newer_than_the_offered_ones_is_not_called_retired(self):
+        self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=self._offers("2025-2"))
+        aviso = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)["aviso"]
+        self.assertIn("todavía no ofrece", aviso)
+        self.assertNotIn("ya no ofrece", aviso)
+
+    def test_retired_period_without_lzma_keeps_the_error(self):
+        self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=self._offers("2027-2"))
+        with mock.patch.object(historic, "search", side_effect=ImportError("lzma")), \
+                self.assertRaisesRegex(ToolError, "ya no ofrece"):
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+
+    def test_error_status_is_not_read_as_no_sections(self):
+        page = mock.Mock(status_code=403, text="Prohibido")
+        with mock.patch.object(request.requests, "get", return_value=page), \
+                mock.patch.object(request, "sleep"):
+            result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+        self.assertIn("IIC2233", result["cursos"])
+        self.assertIn("no se pudo consultar", result["aviso"])
 
     def test_empty_answer_for_an_offered_period_stays_empty(self):
         self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=self._offers(self.PERIOD))

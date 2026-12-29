@@ -49,6 +49,29 @@ class ConverterTests(unittest.TestCase):
             self.assertEqual(build.section(1, wrong, {}, 0)["teachers"], right)
 
 
+class HorarioTests(unittest.TestCase):
+    def test_exams_without_a_date_are_not_weekly_classes(self):
+        schedule = build.horario_schedule([
+            ["CLAS", [0], "08:20", "09:30", "A1"],
+            ["EXAM", [0], "08:20", "09:30", "B2"],
+            ["INT1", [1], "08:20", "09:30", "B2"],
+            ["INT2", [2], "08:20", "09:30", "B2"],
+        ])
+        self.assertEqual(schedule, {"l1": ["CLAS", "A1"]})
+
+    def test_names_and_teachers_come_without_html_entities(self):
+        data = {"term": "202520", "areas": {}, "sections": [
+            {"c": "ABC1000", "s": 1, "n": 1, "t": "Arte &amp; Cultura", "cr": 10,
+             "p": ["Ana O&#39;Ryan"], "max": 5}]}
+        courses = {}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "202520.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            build.from_horario(path, courses, {})
+        self.assertEqual(courses["ABC1000"]["name"], "Arte & Cultura")
+        self.assertEqual(courses["ABC1000"]["sections"]["1"]["teachers"], "Ana O'Ryan")
+
+
 class SnapshotTests(unittest.TestCase):
     def test_no_snapshot_has_shuffled_placeholders_or_a_missing_school(self):
         for period in historic.PERIODS:

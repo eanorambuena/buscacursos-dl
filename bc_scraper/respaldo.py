@@ -51,11 +51,18 @@ def _collect(period: str, cfg: dict) -> CollectCourses:
     return collector
 
 
-def _add(data: dict, period: str, courses: dict) -> None:
+def _add(data: dict, period: str, courses: dict, merge: bool) -> None:
+    """Con `merge` (descarga incompleta) conserva las secciones guardadas que no volvieron."""
     for initials, course in courses.items():
         saved = data.setdefault(initials, {**{k: v for k, v in course.items() if k != "sections"},
                                            "instances": {}})
-        saved["instances"][period] = {key: course[key] for key in _INSTANCE_KEYS}
+        instance = {key: course[key] for key in _INSTANCE_KEYS}
+        if merge and period in saved["instances"]:
+            # Las claves del archivo son texto: se comparan como texto.
+            instance["sections"] = {**saved["instances"][period]["sections"],
+                                    **{str(number): section
+                                       for number, section in instance["sections"].items()}}
+        saved["instances"][period] = instance
 
 
 def _kept(path: str) -> str:
@@ -83,6 +90,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not periods:
             print("Buscacursos no entregó ningún periodo; intenta más tarde.", file=sys.stderr)
             return 1
+        # Antes de descargar: que una carpeta que falta no haga perder el trabajo.
+        os.makedirs(os.path.dirname(os.path.abspath(args.salida)), exist_ok=True)
         data = _load(args.salida)
         empty, incomplete = [], []
         for period in periods:
@@ -96,7 +105,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             missing = _missing(period, collector)
             if missing:
                 incomplete.append(missing)
-            _add(data, period, courses)
+            _add(data, period, courses, merge=bool(missing))
             _save(args.salida, data)
             print(f"  {period}: {len(courses)} ramos, {sections} secciones.", file=sys.stderr)
     except BotChallengeError:

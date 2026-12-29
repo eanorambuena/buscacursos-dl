@@ -134,8 +134,8 @@ class CollectCourses:
         if len(prefix) == SIGLA_LENGTH:
             self.cut.append(prefix)
             return
-        # Las siglas son tres letras y cuatro dígitos, salvo las UC_ (p. ej. UC_0001).
-        alphabet = NUMBERS if len(prefix) >= 3 else LETTERS + ("_" if prefix == "UC" else "")
+        # Tras las tres letras vienen dígitos o letras (BIO295A, ESM01PS), salvo UC_ (UC_0001).
+        alphabet = NUMBERS + LETTERS if len(prefix) >= 3 else LETTERS + ("_" if prefix == "UC" else "")
         for char in alphabet:
             self._process_prefix(cfg, prefix + char, self._search(cfg, prefix + char, period), period)
 

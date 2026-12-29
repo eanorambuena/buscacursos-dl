@@ -31,15 +31,16 @@ _CUPOSMART = "Foto del proyecto CupoSmart, sin fecha registrada."
 _DECEMBER = ("Foto de diciembre de 2026. No indica si un curso es en inglés o retirable, "
              "ni trae el desglose de vacantes por escuela.")
 _MARCH = "Foto de marzo de 2026."
-_COMMUNITY = "Foto recopilada por la comunidad, sin fecha registrada."
+_COMMUNITY = "Foto recopilada por la comunidad en diciembre de 2026."
 _OWN_NOTES = {
-    "2027-1": f"{_COMMUNITY} No trae formato, curso en inglés ni desglose de vacantes.",
-    "2026-2": f"{_COMMUNITY} No trae el desglose de vacantes por escuela.",
+    "2027-1": (f"{_COMMUNITY} No trae formato, curso en inglés, desglose de vacantes, "
+               "área ni categoría."),
+    "2026-2": f"{_COMMUNITY} No trae desglose de vacantes por escuela, área ni categoría.",
     "2026-1": _MARCH,
-    "2025-3": _DECEMBER,
+    "2025-3": f"{_DECEMBER} No trae categoría.",
     "2025-2": _MARCH,
     "2025-1": f"{_DECEMBER} Está incompleta: faltan ramos o secciones de algunas unidades "
-              "(p. ej. MUC, FIM, ADU).",
+              "(p. ej. MUC, FIM, ADU). No trae categoría.",
     "2020-2": _CUPOSMART,
     "2020-1": _CUPOSMART,
 }

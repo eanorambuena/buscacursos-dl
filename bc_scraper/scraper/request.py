@@ -82,8 +82,9 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
             try:
                 resp, cacheable = fetchtext(), True
             except ClientErrorPage as page:
-                if cfg.get("raise-on-client-error"):  # si no, se leería como "sin secciones"
-                    raise
+                # La verificación anti-bots puede llegar con 403: se reconoce más abajo.
+                if cfg.get("raise-on-client-error") and BOT_CHALLENGE_MARKER not in page.text[:5000]:
+                    raise  # si no, se leería como "sin secciones"
                 resp, cacheable = page.text, False
             if BOT_CHALLENGE_MARKER in resp[:5000]:
                 if cfg.get("raise-on-challenge"):

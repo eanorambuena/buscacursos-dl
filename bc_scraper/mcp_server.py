@@ -66,6 +66,11 @@ def _cookies(raw: Optional[str]) -> Optional[str]:
 # Buscacursos (secciones, vacantes, periodos): sin caché, con las cookies del usuario.
 _LIVE = {**_FAST, "cookies": _cookies(os.environ.get("BC_COOKIES")), "disable-cache": True}
 
+
+def _strict() -> Dict[str, Any]:
+    """`_LIVE` para Buscacursos, donde una página de error (4xx) se leería como "sin secciones"."""
+    return {**_LIVE, "raise-on-client-error": True}
+
 _MAX_RESULTS = 200
 # Hay siglas con guion bajo, como UC_0001 (Actividades Universitarias). Es seguro en la URL.
 _SIGLA = re.compile(r"[A-Z0-9][A-Z0-9_]{0,9}")
@@ -88,7 +93,7 @@ server = MCPServer(
         "UC_0001) y los periodos "
         "AAAA-S (1 = primer semestre, 2 = segundo, 3 = TAV). Si no sabes el periodo, "
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
-        "Desde 2020-1 hay además fotos guardadas de las secciones (sin 2020-3, 2023-3, 2024-2 ni 2024-3), "
+        "Desde 2020-1 hay además fotos guardadas de las secciones (sin 2020-3, 2023-3, 2024-2, 2024-3 ni 2026-3), "
         "para los periodos que Buscacursos ya no ofrece o si no responde: pide `periodo` en "
         "`buscar_secciones` u `obtener_vacantes` y mira el `aviso`. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
@@ -164,7 +169,7 @@ def _limit(limite: int) -> int:
 
 
 def _current_period(what: str = "el periodo actual (el semestre elegido en el buscador)") -> str:
-    periods = _scrape(bc_periods, _LIVE, what=what)
+    periods = _scrape(bc_periods, _strict(), what=what)
     current = next((p for p in periods if p["actual"]), periods[0] if periods else None)
     if not current:
         raise ToolError("Buscacursos no informó periodos; indica `periodo` explícitamente (p. ej. 2026-1).")
@@ -187,7 +192,7 @@ def listar_periodos() -> List[Dict[str, Any]]:
     """
     saved = f"Sin consultar a la UC hay secciones guardadas de {', '.join(historic.PERIODS)}."
     try:
-        live = _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+        live = _scrape(bc_periods, _strict(), what="los periodos del selector de semestre (el elegido es el actual)")
     except ToolError as err:
         raise ToolError(f"{err} {saved}") from err
     if not live:
@@ -197,12 +202,17 @@ def listar_periodos() -> List[Dict[str, Any]]:
 
 
 class _RetiredPeriod(ToolError):
-    """El periodo pedido ya no está entre los de Buscacursos."""
+    """El periodo pedido no está entre los de Buscacursos."""
+
+    def __init__(self, periodo: str, when: str, detail: str):
+        self.summary = f"Buscacursos {when} ofrece {periodo}."
+        super().__init__(f"Buscacursos {when} ofrece el periodo {periodo}. {detail}")
 
 
 def _old_period(periodo: str, valid: List[str]) -> ToolError:
-    return _RetiredPeriod(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}. "
-                     f"Además hay secciones guardadas de {', '.join(historic.PERIODS)}.")
+    when = "todavía no" if valid and periodo > max(valid) else "ya no"  # AAAA-S se ordena como texto
+    return _RetiredPeriod(periodo, when, f"Periodos disponibles: {', '.join(valid)}. "
+                          f"Además hay secciones guardadas de {', '.join(historic.PERIODS)}.")
 
 
 _BROWSER = "el navegador que tengas (Claude in Chrome o el navegador integrado de Claude)"
@@ -243,8 +253,11 @@ def _recent_sections(query: str, periodo: str, by_nrc: bool, limite: int, explic
         except ImportError:  # Python sin lzma: no hay fotos
             return err.result
         return saved if saved["total_secciones"] else err.result
-    except _RetiredPeriod:
-        return _saved_sections(query, periodo, by_nrc, limite, f"Buscacursos ya no ofrece {periodo}.")
+    except _RetiredPeriod as err:
+        try:
+            return _saved_sections(query, periodo, by_nrc, limite, err.summary)
+        except ImportError:  # Python sin lzma: no hay fotos
+            raise err from None
     except ToolError as err:
         page = search_url(query, periodo, by_nrc)
         try:
@@ -281,7 +294,7 @@ def buscar_secciones(
     secciones: profesores, horario, campus, formato y vacantes (`total_quota` y
     `available_quota`). No incluye requisitos ni programa: usa `obtener_requisitos`
     y `obtener_programa`. De 2020-1 a 2024-1 (sin 2020-3 ni 2023-3) responde desde una foto
-    guardada, sin `available_quota`; de 2025-1 a 2027-1 (sin 2024-2 ni 2024-3, que no hay)
+    guardada, sin `available_quota`; de 2025-1 a 2027-1 (sin 2024-2, 2024-3 ni 2026-3, que no hay)
     consulta en vivo y usa la foto solo si la UC no responde o ya no ofrece el periodo (lo dice
     el `aviso`). Para buscar por nombre del ramo usa primero
     `buscar_en_catalogo(nombre=...)` y luego busca aquí por sigla.
@@ -321,11 +334,11 @@ def _live_sections(query: str, periodo: Optional[str], by_nrc: bool, limite: int
     page = search_url(query, periodo, by_nrc)
     in_other_periods = f"si hay secciones {target} en {periodo} y, si no, en qué periodos (selector de semestre)"
     try:
-        found = _scrape(bc_search, _LIVE, query, periodo, by_nrc, page=page, what=f"las secciones {target}")
+        found = _scrape(bc_search, _strict(), query, periodo, by_nrc, page=page, what=f"las secciones {target}")
     except ToolError as err:
         # Un periodo antiguo también podría dar una página corta: ahí reintentar no sirve, cambiarlo sí.
         if explicit and isinstance(err.__cause__, CutPageError):
-            valid = [p["periodo"] for p in _scrape(bc_periods, _LIVE, page=page, what=in_other_periods)]
+            valid = [p["periodo"] for p in _scrape(bc_periods, _strict(), page=page, what=in_other_periods)]
             if valid and periodo not in valid:
                 raise _old_period(periodo, valid) from err
         raise
@@ -352,7 +365,7 @@ def _live_sections(query: str, periodo: Optional[str], by_nrc: bool, limite: int
         # Si el periodo se tomó de Buscacursos ya es válido; si lo dio el modelo, puede ser antiguo.
         recent = periodo in historic.LIVE_FIRST
         try:
-            valid = ([p["periodo"] for p in _scrape(bc_periods, _LIVE, page=page, what=in_other_periods)]
+            valid = ([p["periodo"] for p in _scrape(bc_periods, _strict(), page=page, what=in_other_periods)]
                      if explicit else [periodo])
         except ToolError:
             if not recent:

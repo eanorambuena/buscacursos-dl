@@ -95,7 +95,7 @@ echo "OK  buscar_secciones: un periodo antiguo sale de la foto incluida"
 
 send '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"buscar_secciones","arguments":{"sigla":"IIC","periodo":"2020-1"}}}'
 sem=$(read_id 10) || fail "sin respuesta a buscar_secciones de un periodo de data/periodos"
-[[ $sem == *IIC* && $sem == *"CupoSmart"* && $sem != *'isError\":true'* ]] || fail "las fotos por semestre no responden: ${sem:0:500}"
+[[ $sem == *IIC* && $sem == *"CupoSmart"* && $sem != *'"isError":true'* ]] || fail "las fotos por semestre no responden: ${sem:0:500}"
 echo "OK  buscar_secciones: la foto por semestre viene en la instalación"
 
 pid=$SRV_PID
