@@ -223,10 +223,22 @@ def _saved_sections(query: str, periodo: str, by_nrc: bool, limite: int, why: st
             "aviso": " ".join(filter(None, (aviso, why)))}
 
 
-def _recent_sections(query: str, periodo: str, by_nrc: bool, limite: int) -> Dict[str, Any]:
+class _Unconfirmed(Exception):
+    """La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca el periodo."""
+
+    def __init__(self, result: Dict[str, Any]):
+        super().__init__(result["aviso"])
+        self.result = result
+
+
+def _recent_sections(query: str, periodo: str, by_nrc: bool, limite: int, explicit: bool) -> Dict[str, Any]:
     """Un semestre reciente: la UC en vivo y, si no responde o ya no lo ofrece, la foto guardada."""
     try:
-        return _live_sections(query, periodo, by_nrc, limite, explicit=True)
+        return _live_sections(query, periodo, by_nrc, limite, explicit)
+    except _Unconfirmed as err:
+        saved = _saved_sections(query, periodo, by_nrc, limite,
+                                f"La UC respondió sin secciones, pero no se pudo confirmar que todavía ofrezca {periodo}.")
+        return saved if saved["total_secciones"] else err.result
     except _RetiredPeriod:
         return _saved_sections(query, periodo, by_nrc, limite, f"Buscacursos ya no ofrece {periodo}.")
     except ToolError:
@@ -282,10 +294,14 @@ def buscar_secciones(
         if explicit_period:
             _code(periodo, "periodo", _PERIODO, "2026-1")  # se valida igual, sin consultar a la UC
         return egg
-    if explicit_period and periodo.strip() in historic.PERIODS:
+    if explicit_period:
         periodo = periodo.strip()
-        if periodo in historic.LIVE_FIRST:
-            return _recent_sections(query, periodo, by_nrc, limite)
+    else:
+        target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
+        periodo = _current_period(f"las secciones {target}: búscalas en el semestre actual")
+    if periodo in historic.LIVE_FIRST:
+        return _recent_sections(query, periodo, by_nrc, limite, explicit_period)
+    if explicit_period and periodo in historic.PERIODS:
         return _saved_sections(query, periodo, by_nrc, limite)
     return _live_sections(query, periodo, by_nrc, limite, explicit_period)
 
@@ -334,11 +350,13 @@ def _live_sections(query: str, periodo: Optional[str], by_nrc: bool, limite: int
         except ToolError:
             if not recent:
                 raise
-            valid = []  # la UC ya respondió que no hay secciones: eso vale más que la foto
+            valid = []
         if periodo not in valid and (valid or not recent):
             raise _old_period(periodo, valid)
         result["aviso"] = (f"Sin secciones para '{query}' en {periodo}. El ramo puede no dictarse ese "
                            "periodo; verifica la sigla con `buscar_en_catalogo`.")
+        if recent and not valid:
+            raise _Unconfirmed(result)
     return result
 
 
@@ -764,14 +782,28 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
                         what=f"las vacantes por escuela del NRC {nrc} (si sale vacía, abre {search} "
                              "y mira ahí el detalle de vacantes por escuela del NRC)")
     except ToolError:
-        saved = historic.quota(nrc, periodo) if explicit in historic.LIVE_FIRST else None
+        saved = _saved_quota(nrc, periodo, search, "Ahora no se pudo consultar a la UC.")
         if not saved:
             raise
-        return {"nrc": nrc, "periodo": periodo, "vacantes": saved,
-                "aviso": "Ahora no se pudo consultar a la UC. Estos son los cupos totales por escuela de "
-                         f"una foto guardada, no las que quedan. {historic.note(periodo)} Para las vacantes "
-                         f"actuales abre {search} con {_BROWSER}, o dale el enlace al usuario."}
+        return saved
+    if not quota:
+        why = "La UC respondió sin desglose de vacantes."
+        return _saved_quota(nrc, periodo, search, why) or {
+            "nrc": nrc, "periodo": periodo, "vacantes": quota,
+            "aviso": f"La UC respondió sin desglose de vacantes para el NRC {nrc}: compruébalo en {search} "
+                     f"con {_BROWSER}, o dale el enlace al usuario."}
     return {"nrc": nrc, "periodo": periodo, "vacantes": quota}
+
+
+def _saved_quota(nrc: str, periodo: str, search: str, why: str) -> Optional[Dict[str, Any]]:
+    """Los cupos totales guardados de un semestre reciente, si los hay."""
+    saved = historic.quota(nrc, periodo) if periodo in historic.LIVE_FIRST else None
+    if not saved:
+        return None
+    return {"nrc": nrc, "periodo": periodo, "vacantes": saved,
+            "aviso": f"{why} Estos son los cupos totales por escuela de una foto guardada, no las que "
+                     f"quedan. {historic.note(periodo)} Para las vacantes actuales abre {search} con "
+                     f"{_BROWSER}, o dale el enlace al usuario."}
 
 
 def _exists_in_catalog(sigla: str) -> bool:

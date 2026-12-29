@@ -365,8 +365,8 @@ class McpServerTest(unittest.TestCase):
         # Lo más común sin periodo: la consulta de periodos responde y después se bloquea la
         # búsqueda o las vacantes. La página a abrir lleva el periodo que se resolvió.
         periods = mock.Mock(return_value=[{"periodo": "2026-2", "nombre": "x", "actual": True}])
-        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="IIC2233"), bc_periods=periods)
-        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-2&cxml_sigla=IIC2233", msg)
+        msg = self._blocked_buscacursos(lambda: mcp_server.buscar_secciones(sigla="ZZZ9999"), bc_periods=periods)
+        self.assertIn("https://buscacursos.uc.cl/?cxml_semestre=2026-2&cxml_sigla=ZZZ9999", msg)
         self.assertNotIn("None", msg)
         msg = self._blocked_buscacursos(lambda: mcp_server.obtener_vacantes(nrc="10026"), bc_periods=periods)
         self.assertIn("https://buscacursos.uc.cl/informacionVacReserva.ajax.php?nrc=10026&termcode=2026-2", msg)
@@ -789,6 +789,33 @@ class SavedFallbackTest(unittest.TestCase):
         result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
         self.assertEqual(result["total_secciones"], 0)
         self.assertNotIn("foto guardada", result["aviso"])
+
+    def test_empty_answer_that_cannot_be_confirmed_uses_the_snapshot(self):
+        for periods in (self._blocked(), self._offers()):
+            self._uc(bc_search=mock.Mock(return_value=[]), bc_periods=periods)
+            result = mcp_server.buscar_secciones(sigla="IIC2233", periodo=self.PERIOD)
+            self.assertGreater(result["total_secciones"], 0)
+            self.assertIn("no se pudo confirmar", result["aviso"])
+            result = mcp_server.buscar_secciones(sigla="ZZZ9999", periodo=self.PERIOD)
+            self.assertEqual(result["total_secciones"], 0)
+            self.assertIn("Sin secciones", result["aviso"])
+
+    def test_omitted_period_falls_back_to_the_snapshot_too(self):
+        current = mock.Mock(return_value=[{"periodo": self.PERIOD, "nombre": "", "actual": True}])
+        self._uc(bc_search=self._blocked(), bc_periods=current)
+        result = mcp_server.buscar_secciones(sigla="IIC2233")
+        self.assertGreater(result["total_secciones"], 0)
+        self.assertIn("foto guardada", result["aviso"])
+
+    def test_empty_vacancies_give_the_saved_quota_or_say_so(self):
+        section = self._with_quota()
+        self._uc(banner_quota=mock.Mock(return_value={}))
+        result = mcp_server.obtener_vacantes(nrc=section["nrc"], periodo=self.PERIOD)
+        self.assertEqual(result["vacantes"], section["quota"])
+        self.assertIn("no las que quedan", result["aviso"])
+        result = mcp_server.obtener_vacantes(nrc="1", periodo=self.PERIOD)
+        self.assertEqual(result["vacantes"], {})
+        self.assertIn("sin desglose", result["aviso"])
 
     def test_live_vacancies_win(self):
         self._uc(banner_quota=mock.Mock(return_value={"Vacantes libres": 3}))

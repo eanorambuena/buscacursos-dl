@@ -26,6 +26,7 @@ _INSTANCE_KEYS = ("name", "credits", "school", "area", "category", "sections")
 
 def _config() -> dict:
     return {"tries": 5, "timeout": 30, "raise-on-challenge": True, "raise-on-bad-page": True,
+            "raise-on-client-error": True,
             "disable-cache": True, "cookies": os.environ.get("BC_COOKIES", "").strip() or None}
 
 
@@ -43,11 +44,11 @@ def _save(path: str, data: dict) -> None:
     os.replace(partial, path)  # nunca queda un archivo a medias
 
 
-def _collect(period: str, cfg: dict) -> dict:
+def _collect(period: str, cfg: dict) -> CollectCourses:
     collector = CollectCourses()
     with contextlib.redirect_stdout(io.StringIO()):  # el recolector imprime cada sección
         collector.collect(period, cfg)
-    return collector.courses
+    return collector
 
 
 def _add(data: dict, period: str, courses: dict) -> None:
@@ -62,6 +63,15 @@ def _kept(path: str) -> str:
     return f"{saved}; repite más tarde con los periodos que falten."
 
 
+def _missing(period: str, collector: CollectCourses) -> Optional[str]:
+    parts = []
+    if collector.failed:
+        parts.append(f"no pude leer {', '.join(collector.failed)}")
+    if collector.cut:
+        parts.append(f"Buscacursos cortó los resultados de {', '.join(collector.cut)}")
+    return f"{period} quedó incompleto: {'; '.join(parts)}." if parts else None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="buscacursos-respaldar", description=__doc__.split("\n")[0])
     parser.add_argument("periodos", nargs="*", help="p. ej. 2026-1; sin ninguno, todos los vigentes")
@@ -74,14 +84,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             print("Buscacursos no entregó ningún periodo; intenta más tarde.", file=sys.stderr)
             return 1
         data = _load(args.salida)
-        empty = []
+        empty, incomplete = [], []
         for period in periods:
             print(f"Guardando {period} (toma varios minutos)...", file=sys.stderr, flush=True)
-            courses = _collect(period, cfg)
+            collector = _collect(period, cfg)
+            courses = collector.courses
             sections = sum(len(course["sections"]) for course in courses.values())
             if not sections:
                 empty.append(period)
                 continue
+            missing = _missing(period, collector)
+            if missing:
+                incomplete.append(missing)
             _add(data, period, courses)
             _save(args.salida, data)
             print(f"  {period}: {len(courses)} ramos, {sections} secciones.", file=sys.stderr)
@@ -91,8 +105,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Exception as error:
         print(f"Me detuve: {error}\n{_kept(args.salida)}", file=sys.stderr)
         return 1
+    for missing in incomplete:
+        print(missing, file=sys.stderr)
     if empty:
         print(f"Sin secciones (no se guardaron): {', '.join(empty)}.", file=sys.stderr)
+    if empty or incomplete:
         return 1
     print(f"Listo: {os.path.abspath(args.salida)}", file=sys.stderr)
     return 0

@@ -76,11 +76,14 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
             return cache[key]
 
     tries = cfg.get("tries", 10)
+    last = None
     while True:
         try:
             try:
                 resp, cacheable = fetchtext(), True
             except ClientErrorPage as page:
+                if cfg.get("raise-on-client-error"):  # si no, se leería como "sin secciones"
+                    raise
                 resp, cacheable = page.text, False
             if BOT_CHALLENGE_MARKER in resp[:5000]:
                 if cfg.get("raise-on-challenge"):
@@ -98,7 +101,8 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
             return resp
         except BotChallengeError:
             raise
-        except Exception:
+        except Exception as err:
+            last = err
             log.error(f"request to {url} failed:")
             log.error(traceback.format_exc())
             tries -= 1
@@ -107,7 +111,7 @@ def get_text_raw(cfg, url: str, key: str, fetchtext: Callable[[], str],
                 log.info("retrying...")
             else:
                 break
-    raise Exception(f'too many tries to URL "{url}"')
+    raise Exception(f'too many tries to URL "{url}": {last}')
 
 
 def make_key(obj) -> str:
