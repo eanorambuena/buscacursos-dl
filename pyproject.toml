@@ -23,4 +23,4 @@ include = ["bc_scraper*"]
 version = {attr = "bc_scraper.__version__"}
 
 [tool.setuptools.package-data]
-bc_scraper = ["data/*.gz"]
+bc_scraper = ["data/*.gz", "data/*.xz", "data/README.md"]

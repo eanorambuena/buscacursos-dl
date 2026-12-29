@@ -8,3 +8,4 @@
 *.sh text eol=lf
 # La foto del catálogo es binaria: ni CRLF ni diff de texto.
 *.gz binary
+*.xz binary

@@ -21,7 +21,7 @@ if "BC_CACHE_DIR" not in os.environ:
     os.environ["BC_CACHE_DIR"] = tempfile.mkdtemp(prefix="bc-test-")
     atexit.register(shutil.rmtree, os.environ["BC_CACHE_DIR"], True)
 
-from bc_scraper import mcp_server  # noqa: E402
+from bc_scraper import historic, mcp_server  # noqa: E402
 from bc_scraper.actions.collect import CollectCourses, build_course, build_section  # noqa: E402
 from bc_scraper.actions.schedule import process_schedule  # noqa: E402
 from bc_scraper.scraper import request, search, search_catalogo  # noqa: E402
@@ -259,14 +259,14 @@ class McpServerTest(unittest.TestCase):
 
     def test_a_cut_page_of_a_retired_period_lists_the_valid_ones(self):
         now = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
-        for periods, said in ((now, "ya no ofrece el periodo 2024-1.*2026-3"), ([], "página cortada")):
+        for periods, said in ((now, "ya no ofrece el periodo 2025-1.*2026-3"), ([], "página cortada")):
             with mock.patch.object(search, "sleep"), mock.patch.object(search, "get_text", return_value="corta"), \
                     mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
                     self.assertRaisesRegex(ToolError, said):
-                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+                mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
         with mock.patch.object(search, "get_text", side_effect=ValueError("otra falla")), \
                 mock.patch.object(mcp_server, "bc_periods") as periods, self.assertRaisesRegex(ToolError, "otra falla"):
-            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
         periods.assert_not_called()  # otra falla no es señal de un periodo antiguo
 
     def test_catalog_search_is_bounded(self):
@@ -552,7 +552,7 @@ class McpServerTest(unittest.TestCase):
         with mock.patch.object(mcp_server, "bc_periods", return_value=periods), \
                 mock.patch.object(mcp_server, "bc_search", return_value=[]), \
                 self.assertRaisesRegex(ToolError, "2026-3"):
-            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")
+            mcp_server.buscar_secciones(sigla="IIC2233", periodo="2025-1")
 
     def test_current_period_falls_back_to_first(self):
         periods = [{"periodo": "2026-2", "nombre": "x", "actual": False}]
@@ -560,6 +560,80 @@ class McpServerTest(unittest.TestCase):
             self.assertEqual(mcp_server._current_period(), "2026-2")
         with mock.patch.object(mcp_server, "bc_periods", return_value=[]), self.assertRaises(ToolError):
             mcp_server._current_period()
+
+
+class HistoricPeriodsTest(unittest.TestCase):
+    """Periodos que Buscacursos ya no ofrece, desde la foto del paquete: nada de esto usa la red."""
+
+    def setUp(self):
+        for name in ("bc_search", "bc_periods", "banner_quota"):
+            patcher = mock.patch.object(mcp_server, name, side_effect=AssertionError(f"{name} consultó a la UC"))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_periods_constant_matches_the_data(self):
+        self.assertEqual(sorted(historic._periods(), reverse=True), list(historic.PERIODS))
+
+    def test_sections_by_sigla(self):
+        result = mcp_server.buscar_secciones(sigla="iic2233", periodo=" 2024-1 ")
+        self.assertEqual(result["periodo"], "2024-1")
+        self.assertIn("foto guardada", result["aviso"])
+        section = result["cursos"]["IIC2233"]["sections"]["1"]
+        self.assertEqual((section["nrc"], section["total_quota"]), ("10760", 110))
+        self.assertNotIn("quota", section)
+        self.assertNotIn("available_quota", section)  # la foto no lo registra: no se inventa
+        self.assertEqual(result["total_secciones"], len(result["cursos"]["IIC2233"]["sections"]))
+        self.assertFalse(result["truncado"])
+
+    def test_sections_have_the_live_shape(self):
+        course = mcp_server.buscar_secciones(sigla="IIC2233", periodo="2024-1")["cursos"]["IIC2233"]
+        live = build_course(RAW_SECTION, "", ("", "", "", ""))
+        for key in ("req", "conn", "restr", "equiv", "program"):
+            del live[key]
+        self.assertEqual(set(course), set(live))
+        saved = set(course["sections"]["1"])
+        built = set(build_section(RAW_SECTION, quota={})) - {"quota"}
+        self.assertEqual(saved, built)
+
+    def test_sections_by_nrc_and_by_prefix_respect_the_limit(self):
+        result = mcp_server.buscar_secciones(nrc="10760", periodo="2024-1")
+        self.assertEqual((list(result["cursos"]), result["total_secciones"]), (["IIC2233"], 1))
+        result = mcp_server.buscar_secciones(sigla="IIC", periodo="2022-2", limite=5)
+        self.assertEqual(sum(len(c["sections"]) for c in result["cursos"].values()), 5)
+        self.assertGreater(result["total_secciones"], 5)
+        self.assertTrue(result["truncado"])
+
+    def test_unknown_course_says_it_is_the_snapshot(self):
+        result = mcp_server.buscar_secciones(sigla="ZZZ9999", periodo="2021-1")
+        self.assertEqual((result["total_secciones"], result["cursos"]), (0, {}))
+        self.assertIn("foto guardada de 2021-1 no tiene secciones", result["aviso"])
+
+    def test_changing_an_answer_does_not_change_the_next_one(self):
+        first = mcp_server.buscar_secciones(nrc="10760", periodo="2024-1")
+        section = first["cursos"]["IIC2233"]["sections"]["1"]
+        expected = json.dumps(first, sort_keys=True)
+        section["nrc"] = "0"
+        for value in section["schedule"].values():
+            value.clear()
+        again = mcp_server.buscar_secciones(nrc="10760", periodo="2024-1")
+        self.assertEqual(json.dumps(again, sort_keys=True), expected)
+
+    def test_vacancies_from_the_snapshot(self):
+        result = mcp_server.obtener_vacantes("10760", periodo="2024-1")
+        self.assertTrue(result["vacantes"])
+        self.assertIn("foto guardada", result["aviso"])
+        with self.assertRaisesRegex(ToolError, "no tiene el NRC 99999"):
+            mcp_server.obtener_vacantes("99999", periodo="2024-1")
+        with mock.patch.object(historic, "quota", return_value={}):
+            self.assertIn("no tiene el desglose", mcp_server.obtener_vacantes("10760", "2024-1")["aviso"])
+
+    def test_listing_adds_the_saved_periods_after_the_live_ones(self):
+        now = [{"periodo": "2026-3", "nombre": "2026 TAV", "actual": True}]
+        with mock.patch.object(mcp_server, "bc_periods", return_value=list(now)):
+            result = mcp_server.listar_periodos()
+        self.assertEqual(result[0], now[0])
+        self.assertEqual([p["periodo"] for p in result[1:]], list(historic.PERIODS))
+        self.assertTrue(all(p["guardado"] and not p["actual"] for p in result[1:]))
 
 
 class DistributionTest(unittest.TestCase):

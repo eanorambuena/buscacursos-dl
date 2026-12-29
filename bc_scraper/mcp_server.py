@@ -27,7 +27,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from . import __version__, recetas, updater
+from . import __version__, historic, recetas, updater
 from .actions import refresh_catalogo
 from .actions.collect import build_course, build_section
 from .catalog_cache import ANSWER_CHARS, CatalogCache, like_literal, limit_sqlite_memory, sin_tildes, too_slow
@@ -88,6 +88,8 @@ server = MCPServer(
         "UC_0001) y los periodos "
         "AAAA-S (1 = primer semestre, 2 = segundo, 3 = TAV). Si no sabes el periodo, "
         "omítelo y se usará el actual; usa `listar_periodos` para ver los disponibles. "
+        "De 2021-1 a 2024-1 (sin 2023-3) hay además una foto guardada de las secciones, que Buscacursos "
+        "ya no ofrece: pídela con `periodo` en `buscar_secciones` u `obtener_vacantes`. "
         "Los horarios vienen como {dia+modulo: [tipo, sala]}, p. ej. 'l3' = lunes "
         "módulo 3 (l, m, w, j, v, s). "
         "Hay un caché local con todos los ramos del Catálogo, sus requisitos y sus programas: para "
@@ -177,15 +179,33 @@ def _period(periodo: Optional[str], what: str) -> str:
 
 @server.tool(title="Listar periodos", annotations=_READ_ONLY)
 def listar_periodos() -> List[Dict[str, Any]]:
-    """Periodos académicos que Buscacursos permite consultar hoy (solo los recientes).
+    """Periodos académicos consultables: los recientes, que ofrece Buscacursos, y los antiguos guardados.
 
-    `actual` marca el periodo que Buscacursos muestra por defecto.
+    `actual` marca el periodo que Buscacursos muestra por defecto. Los que tienen `guardado`
+    vienen de una foto incluida en la extensión, no de Buscacursos.
     """
-    return _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+    live = _scrape(bc_periods, _LIVE, what="los periodos del selector de semestre (el elegido es el actual)")
+    offered = {p["periodo"] for p in live}
+    return live + [p for p in historic.listing() if p["periodo"] not in offered]
 
 
 def _old_period(periodo: str, valid: List[str]) -> ToolError:
-    return ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}.")
+    return ToolError(f"Buscacursos ya no ofrece el periodo {periodo}. Periodos disponibles: {', '.join(valid)}. "
+                     f"Además hay secciones guardadas de {', '.join(historic.PERIODS)}.")
+
+
+def _saved_sections(query: str, periodo: str, by_nrc: bool, limite: int) -> Dict[str, Any]:
+    """`buscar_secciones` para un periodo de la foto guardada: no consulta a la UC."""
+    courses, total = historic.search(query, periodo, by_nrc, limite)
+    aviso = (f"Datos de {periodo} desde una foto guardada en la extensión, no de Buscacursos en vivo. "
+             "No registra cuántas vacantes quedaron disponibles; `obtener_vacantes` da el desglose "
+             "por escuela guardado.")
+    if not total:
+        target = f"el NRC {query}" if by_nrc else f"la sigla {query}"
+        aviso = (f"La foto guardada de {periodo} no tiene secciones para {target}; "
+                 "verifica la sigla con `buscar_en_catalogo`.")
+    return {"periodo": periodo, "total_secciones": total, "truncado": total > limite, "cursos": courses,
+            "aviso": aviso}
 
 
 def _bond(sigla: str) -> Optional[Dict[str, Any]]:
@@ -209,7 +229,8 @@ def buscar_secciones(
     Indica solo uno de los dos. Devuelve los cursos agrupados por sigla con sus
     secciones: profesores, horario, campus, formato y vacantes (`total_quota` y
     `available_quota`). No incluye requisitos ni programa: usa `obtener_requisitos`
-    y `obtener_programa`. Para buscar por nombre del ramo usa primero
+    y `obtener_programa`. De 2021-1 a 2024-1 (sin 2023-3) responde desde una foto guardada,
+    sin `available_quota`. Para buscar por nombre del ramo usa primero
     `buscar_en_catalogo(nombre=...)` y luego busca aquí por sigla.
     Si hay más de `limite` secciones (máximo 200), la respuesta se corta y `truncado`
     es true: afina el prefijo de la sigla.
@@ -227,6 +248,8 @@ def buscar_secciones(
         if explicit_period:
             _code(periodo, "periodo", _PERIODO, "2026-1")  # se valida igual, sin consultar a la UC
         return egg
+    if explicit_period and periodo.strip() in historic.PERIODS:
+        return _saved_sections(query, periodo.strip(), by_nrc, limite)
     target = f"del NRC {query}" if by_nrc else f"de la sigla {query}"
     periodo = _period(periodo, f"las secciones {target}: búscalas en el semestre actual")
     page = search_url(query, periodo, by_nrc)
@@ -669,8 +692,18 @@ def obtener_vacantes(nrc: str, periodo: Optional[str] = None) -> Dict[str, Any]:
 
     Para el total de vacantes basta `buscar_secciones`. Este endpoint de la UC suele pedir su
     verificación anti-bots: el error indica qué página abrir en el navegador.
+    De 2021-1 a 2024-1 (sin 2023-3) responde con el desglose de la foto guardada.
     """
     nrc = _code(nrc, "nrc", _NRC, "10026")
+    if periodo and periodo.strip() in historic.PERIODS:
+        periodo = periodo.strip()
+        saved = historic.quota(nrc, periodo)
+        if saved is None:
+            raise ToolError(f"La foto guardada de {periodo} no tiene el NRC {nrc}.")
+        aviso = f"Desglose de {periodo} desde una foto guardada en la extensión, no de Buscacursos en vivo."
+        if not saved:
+            aviso = f"La foto guardada de {periodo} no tiene el desglose de vacantes del NRC {nrc}."
+        return {"nrc": nrc, "periodo": periodo, "vacantes": saved, "aviso": aviso}
     periodo = _period(periodo, f"las vacantes del NRC {nrc}: búscalo en el semestre actual y abre "
                                "sus vacantes")
     search = search_url(nrc, periodo, nrc=True)

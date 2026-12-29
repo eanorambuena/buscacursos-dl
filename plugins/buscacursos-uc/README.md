@@ -47,8 +47,8 @@ En WSL, uv tiene que estar instalado **donde corre Claude**: dentro de WSL si us
 
 | Herramienta | Qué hace |
 |---|---|
-| `listar_periodos` | Periodos que Buscacursos ofrece hoy y cuál es el actual. |
-| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. |
+| `listar_periodos` | Periodos que Buscacursos ofrece hoy (y cuál es el actual), más los antiguos guardados. |
+| `buscar_secciones` | Secciones por sigla (o prefijo) o NRC: profesores, horario, sala, vacantes. De 2021-1 a 2024-1 (sin 2023-3), desde una [foto guardada](../../bc_scraper/data/README.md). |
 | `buscar_en_catalogo` | Ramos del catálogo (vigentes o no) por sigla, prefijo o palabras del nombre. |
 | `obtener_requisitos` | Prerrequisitos, relación, restricciones y equivalencias, leídos en vivo. |
 | `consultar_catalogo` | Preguntas sobre todos los ramos a la vez (p. ej. qué ramos piden MAT1610) sobre el caché local, con la fecha de los datos. |
