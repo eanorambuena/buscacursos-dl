@@ -56,6 +56,16 @@ Detalles, requisitos y lo que la instalación no puede resolver están en [plugi
 | `obtener_programa` | Texto del programa del curso, leído en vivo (y guardado en el caché). |
 | `obtener_vacantes` | Vacantes de una sección por escuela. |
 
+**Periodos.** Internamente, la UC identifica los periodos con códigos que no son intuitivos y que no todos conocen. Aquí se simplifican como `AAAA-1`, `AAAA-2` y `AAAA-3`:
+
+| Periodo | Código interno UC | En esta extensión y el scraper |
+|---|---|---|
+| Primer semestre del año X | `X-20` | `X-1` |
+| Segundo semestre del año X | `X-22` | `X-2` |
+| TAV del verano siguiente (año X+1) | `X-24` | `X-3` |
+
+La TAV lleva el año académico al que pertenece, no el año en que se dicta: la del verano de 2027 es `2026-24` para la UC y `2026-3` aquí. Usa siempre el formato simplificado.
+
 **Caché del catálogo.** El paquete trae una foto de los ~43 000 ramos de Catálogo UC con todo lo que Catálogo UC dice de cada uno (nombre en inglés, descripción, créditos, escuela, vigencia, requisitos, restricciones, equivalencias) y sus programas (el de cada ramo que tiene uno), descargada completa al publicar cada versión, y cada respuesta en vivo la actualiza (en la carpeta de caché del usuario: `%LOCALAPPDATA%\buscacursos-dl` en Windows, `~/Library/Caches/buscacursos-dl` en macOS, `~/.cache/buscacursos-dl` en Linux; `BC_CACHE_DIR` la cambia). Las preguntas sobre un ramo se responden en vivo; las preguntas sobre muchos ramos salen del caché al instante, con la fecha de los datos, y Claude ofrece refrescarlos si hace falta (*stale-while-revalidate*).
 
 **Recetas.** Cuando ninguna herramienta responde una pregunta, Claude puede escribir un script que use buscacursos-dl, correrlo y guardarlo para la próxima. Las recetas corren en otro proceso con límites: solo se conectan a sitios `*.uc.cl`, no lanzan programas, solo cargan los módulos nativos de una lista blanca (casi toda la biblioteca estándar y las dependencias de buscacursos-dl; quedan fuera, p. ej., `ctypes`, `tracemalloc`, `faulthandler` y `cProfile`) y solo escriben en su carpeta de salidas (`<caché>/recetas/salidas`), en la carpeta temporal y en los archivos del caché del catálogo (ramos y programas); no pueden cambiar las recetas guardadas ni el Python que las corre. Es una barrera dentro de Python (audit hooks de [PEP 578](https://peps.python.org/pep-0578/)) contra errores y descuidos del asistente, no un sandbox del sistema operativo: los audit hooks no se diseñaron para contener código escrito a propósito para escapar, y las revisiones de seguridad siguen encontrando caminos nuevos. La protección real es que Claude te pide confirmación antes de ejecutar o guardar una receta: léela antes de aceptar. Por HTTP (`--http`) las recetas y la actualización están desactivadas.
